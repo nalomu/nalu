@@ -16,6 +16,9 @@ import type { GroupData, RepeatType, Task } from '$lib/types'
 import { useI18n } from '$lib/i18n'
 import { Input } from '$lib/components/ui/input'
 import { useAiRefresh } from '$lib/composables/useAiRefresh'
+import { useConfirmStore } from '$lib/stores/confirmStore'
+
+const confirmStore = useConfirmStore()
 
 type ViewMode = 'day' | 'week' | 'month'
 type CalendarTaskInput = {
@@ -919,7 +922,13 @@ async function updateTaskTimeWithoutReload(task: Task, start: Date, end: Date) {
 async function bulkDeleteSelectedCalendarTasks() {
   const ids = Array.from(selectedCalendarTaskIds.value)
   if (ids.length === 0) return
-  if (!window.confirm(t('schedule.bulkDeleteConfirm'))) return
+  const ok = await confirmStore.confirm({
+    title: t('shell.bulkDeleteTitle'),
+    message: t('schedule.bulkDeleteConfirm'),
+    confirmText: t('schedule.bulkDelete'),
+    destructive: true,
+  })
+  if (!ok) return
   try {
     if (isTauriRuntime()) {
       await invoke('bulk_delete_tasks_with_snapshot', { ids })
@@ -1224,42 +1233,47 @@ useAiRefresh(loadTasks)
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 flex-col px-4 py-4 md:px-6">
-    <header class="grid gap-4 border-b pb-4 lg:grid-cols-[minmax(180px,1fr)_auto_minmax(180px,1fr)] lg:items-center">
+  <div class="flex h-full min-h-0 flex-col">
+    <!-- Compact single-line calendar toolbar -->
+    <header class="grid shrink-0 gap-3 border-b border-border bg-background/80 px-4 py-3 backdrop-blur-sm md:px-6 lg:grid-cols-[minmax(180px,1fr)_auto_minmax(180px,1fr)] lg:items-center">
       <div class="flex min-w-0 items-center gap-3">
-        <h1 class="text-2xl font-semibold">{{ t('schedule.title') }}</h1>
-        <button class="inline-flex h-9 items-center gap-2 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90" type="button" @click="openHeaderCreateDialog($event)">
-          <Plus class="h-4 w-4" />
+        <h1 class="text-lg font-semibold tracking-tight text-foreground">{{ t('schedule.title') }}</h1>
+        <button
+          class="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground shadow-xs transition-colors hover:bg-primary/90"
+          type="button"
+          @click="openHeaderCreateDialog($event)"
+        >
+          <Plus class="h-3.5 w-3.5" />
           <span>{{ t('schedule.addTask') }}</span>
         </button>
       </div>
 
       <div class="flex flex-col items-center gap-2 sm:flex-row sm:justify-center">
-        <div class="flex items-center rounded-md border bg-card p-1">
-          <button :aria-label="t('schedule.previous')" class="rounded-sm p-2 text-muted-foreground hover:bg-secondary hover:text-foreground" type="button" @click="goPrevious">
-            <ChevronLeft class="h-4 w-4" />
+        <div class="flex items-center rounded-lg border border-border bg-card p-0.5 shadow-xs">
+          <button :aria-label="t('schedule.previous')" class="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground" type="button" @click="goPrevious">
+            <ChevronLeft class="h-3.5 w-3.5" />
           </button>
-          <button class="rounded-sm px-3 py-2 text-sm font-medium hover:bg-secondary" type="button" @click="goToday">
+          <button class="rounded-md px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-secondary" type="button" @click="goToday">
             {{ t('schedule.today') }}
           </button>
-          <button :aria-label="t('schedule.next')" class="rounded-sm p-2 text-muted-foreground hover:bg-secondary hover:text-foreground" type="button" @click="goNext">
-            <ChevronRight class="h-4 w-4" />
+          <button :aria-label="t('schedule.next')" class="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground" type="button" @click="goNext">
+            <ChevronRight class="h-3.5 w-3.5" />
           </button>
         </div>
 
-        <div class="flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
-          <CalendarDays class="h-4 w-4 shrink-0" />
+        <div class="flex min-w-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
+          <CalendarDays class="h-3.5 w-3.5 shrink-0" />
           <span class="truncate">{{ visibleTitle }}</span>
         </div>
       </div>
 
       <div class="flex justify-center lg:justify-end">
-        <div class="flex items-center gap-2 rounded-md border bg-card p-1.5">
+        <div class="flex items-center gap-0.5 rounded-lg border border-border bg-card p-0.5 shadow-xs">
           <button
             v-for="mode in viewModes"
             :key="mode.value"
-            class="rounded-sm px-4 py-2 text-sm font-medium transition-colors"
-            :class="viewMode === mode.value ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-secondary hover:text-foreground'"
+            class="rounded-md px-3 py-1 text-xs font-medium transition-colors"
+            :class="viewMode === mode.value ? 'bg-primary text-primary-foreground shadow-xs' : 'text-muted-foreground hover:bg-secondary hover:text-foreground'"
             type="button"
             @click="setViewMode(mode.value)"
           >
@@ -1269,21 +1283,21 @@ useAiRefresh(loadTasks)
       </div>
     </header>
 
-    <main class="min-h-0 flex-1 overflow-hidden pt-4">
-      <section ref="dayScrollRef" v-if="viewMode === 'day'" class="h-full select-none overflow-auto rounded-md border bg-card">
+    <main class="min-h-0 flex-1 overflow-hidden p-4 md:px-6">
+      <section ref="dayScrollRef" v-if="viewMode === 'day'" class="surface-card h-full select-none overflow-auto rounded-xl">
         <div class="relative min-w-[360px]">
-          <div v-for="hour in hours" :key="hour" class="grid border-b last:border-b-0" :style="{ gridTemplateColumns: '64px minmax(0, 1fr)', minHeight: `${HOUR_ROW_HEIGHT}px` }">
-            <div class="sticky left-0 z-10 border-r bg-card px-2 pt-2 text-right text-xs tabular-nums text-muted-foreground">
+          <div v-for="hour in hours" :key="hour" class="grid border-b border-border/60 last:border-b-0" :style="{ gridTemplateColumns: '64px minmax(0, 1fr)', minHeight: `${HOUR_ROW_HEIGHT}px` }">
+            <div class="sticky left-0 z-10 border-r border-border/70 bg-card px-2 pt-2 text-right font-mono text-[11px] tabular-nums text-subtle-foreground">
               {{ formatHour(hour) }}
             </div>
             <div class="relative cursor-cell px-3 py-2" :class="{ 'bg-primary/10': isSelectingCell(0, hour) }" @pointerdown="onHourPointerDown(0, anchorDate, hour, $event)" @pointermove="onHourPointerMove(0, hour, $event)">
             </div>
           </div>
           <div data-schedule-layer="day" class="pointer-events-none absolute left-16 right-0 top-0" :style="{ height: `${HOUR_ROW_HEIGHT * 24}px` }">
-            <div v-if="selectionPreviewStyle(0)" class="absolute left-2 right-2 z-10 rounded-md border border-primary/30 bg-primary/15" :style="selectionPreviewStyle(0)!"></div>
-            <div v-if="dragPreviewStyleForDate(anchorDate)" class="absolute left-2 right-[10%] z-30 rounded-md border border-primary/50 bg-primary/20 shadow-sm" :style="dragPreviewStyleForDate(anchorDate)!"></div>
-            <div v-if="isSameDate(anchorDate, currentTime)" class="absolute left-0 right-0 z-20 border-t border-primary" :style="{ top: currentTimeTop }">
-              <span class="absolute -left-1 -top-1.5 h-3 w-3 rounded-full bg-primary"></span>
+            <div v-if="selectionPreviewStyle(0)" class="absolute left-2 right-2 z-10 rounded-lg border border-primary/35 bg-primary/15" :style="selectionPreviewStyle(0)!"></div>
+            <div v-if="dragPreviewStyleForDate(anchorDate)" class="absolute left-2 right-[10%] z-30 rounded-lg border border-primary/50 bg-primary/20 shadow-sm" :style="dragPreviewStyleForDate(anchorDate)!"></div>
+            <div v-if="isSameDate(anchorDate, currentTime)" class="absolute left-0 right-0 z-20 border-t-2 border-primary" :style="{ top: currentTimeTop }">
+              <span class="absolute -left-1.5 -top-1.5 h-2.5 w-2.5 rounded-full bg-primary ring-2 ring-card"></span>
             </div>
             <div
               v-for="item in getPositionedTasksForDate(anchorDate)"
@@ -1292,7 +1306,7 @@ useAiRefresh(loadTasks)
               :style="eventBlockStyle(item)"
             >
               <div
-                class="group relative flex h-full min-h-6 touch-none select-none items-start gap-2 overflow-hidden rounded-md border border-primary/25 bg-accent/95 px-3 py-2 text-sm shadow-sm"
+                class="group relative flex h-full min-h-6 touch-none select-none items-start gap-2 overflow-hidden rounded-lg border border-primary/20 border-l-[3px] border-l-primary bg-accent/90 px-2.5 py-1.5 text-xs shadow-xs transition-colors hover:bg-accent"
                 :class="{ 'opacity-55': item.task.done || dragEditingTask?.task.id === item.task.id, 'rounded-t-sm': item.startsBeforeDay, 'rounded-b-sm': item.endsAfterDay, 'items-center py-1': item.height < 44, 'border-primary bg-primary/15 ring-1 ring-primary/50': selectedCalendarTaskIds.has(item.task.id) }"
                 @pointerdown.stop="onEventPointerDown(item, $event)"
                 @click="openEditDialog(item.task, $event)"
@@ -1300,62 +1314,62 @@ useAiRefresh(loadTasks)
                 <span class="absolute inset-x-0 top-0 h-2 cursor-ns-resize"></span>
                 <span class="absolute inset-x-0 bottom-0 h-2 cursor-ns-resize"></span>
                 <button class="mt-0.5 rounded-sm text-muted-foreground hover:text-success" type="button" @click.stop="toggleTask(item.task)">
-                  <Check v-if="item.task.done" class="h-4 w-4 text-success" />
-                  <Circle v-else class="h-4 w-4" />
+                  <Check v-if="item.task.done" class="h-3.5 w-3.5 text-success" />
+                  <Circle v-else class="h-3.5 w-3.5" />
                 </button>
                 <div v-if="item.height < 44" class="min-w-0 flex-1 truncate">
-                  <span class="font-medium" :class="{ 'line-through': item.task.done }">{{ item.task.title }}</span>
-                  <span class="text-xs tabular-nums text-muted-foreground"> · {{ formatTaskTime(item.task) }}</span>
+                  <span class="font-medium text-foreground" :class="{ 'line-through': item.task.done }">{{ item.task.title }}</span>
+                  <span class="font-mono text-[11px] tabular-nums text-muted-foreground"> · {{ formatTaskTime(item.task) }}</span>
                 </div>
                 <div v-else class="min-w-0 flex-1">
-                  <div class="truncate font-medium" :class="{ 'line-through': item.task.done }">{{ item.task.title }}</div>
-                  <div class="mt-0.5 truncate text-xs tabular-nums text-muted-foreground">{{ formatTaskTime(item.task) }}</div>
+                  <div class="truncate font-medium text-foreground" :class="{ 'line-through': item.task.done }">{{ item.task.title }}</div>
+                  <div class="mt-0.5 truncate font-mono text-[11px] tabular-nums text-muted-foreground">{{ formatTaskTime(item.task) }}</div>
                 </div>
                 <span v-if="selectedCalendarTaskIds.has(item.task.id)" class="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-primary text-primary-foreground">
                   <Check class="h-3 w-3" />
                 </span>
-                <Pencil v-if="item.height >= 44" class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100" />
+                <Pencil v-if="item.height >= 44" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100" />
               </div>
             </div>
           </div>
-          <div v-if="getPositionedTasksForDate(anchorDate).length === 0" class="pointer-events-none absolute inset-x-16 top-24 text-center text-sm text-muted-foreground">
+          <div v-if="getPositionedTasksForDate(anchorDate).length === 0" class="pointer-events-none absolute inset-x-16 top-24 text-center text-xs text-muted-foreground">
             {{ t('schedule.noEventsToday') }}
           </div>
         </div>
       </section>
 
-      <section ref="weekScrollRef" v-else-if="viewMode === 'week'" class="h-full select-none overflow-auto rounded-md border bg-card">
+      <section ref="weekScrollRef" v-else-if="viewMode === 'week'" class="surface-card h-full select-none overflow-auto rounded-xl">
         <div class="relative" :style="{ minWidth: `${WEEK_MIN_WIDTH}px` }">
-          <div class="sticky top-0 z-20 grid border-b bg-card" :style="{ gridTemplateColumns: WEEK_GRID_COLUMNS, minHeight: `${WEEK_HEADER_HEIGHT}px` }">
-            <div class="sticky left-0 z-30 border-r bg-card"></div>
-            <div v-for="day in weekDays" :key="day.key" class="border-r px-2 py-3 text-left last:border-r-0">
-              <div class="text-xs text-muted-foreground">{{ day.label }}</div>
-              <div class="mt-1 inline-flex h-7 min-w-7 items-center justify-center rounded-full px-2 text-sm font-semibold" :class="day.isToday ? 'bg-primary text-primary-foreground' : ''">
+          <div class="sticky top-0 z-20 grid border-b border-border bg-card/95 backdrop-blur-sm" :style="{ gridTemplateColumns: WEEK_GRID_COLUMNS, minHeight: `${WEEK_HEADER_HEIGHT}px` }">
+            <div class="sticky left-0 z-30 border-r border-border/70 bg-card"></div>
+            <div v-for="day in weekDays" :key="day.key" class="border-r border-border/60 px-2.5 py-2.5 text-left last:border-r-0" :class="day.isToday ? 'bg-accent/25' : ''">
+              <div class="text-[11px] font-medium text-muted-foreground">{{ day.label }}</div>
+              <div class="mt-1 inline-flex h-6 min-w-6 items-center justify-center rounded-full px-1.5 font-mono text-xs font-semibold tabular-nums" :class="day.isToday ? 'bg-primary text-primary-foreground' : 'text-foreground'">
                 {{ day.day }}
               </div>
             </div>
           </div>
 
-          <div v-for="hour in hours" :key="hour" class="grid border-b last:border-b-0" :style="{ gridTemplateColumns: WEEK_GRID_COLUMNS, minHeight: `${HOUR_ROW_HEIGHT}px` }">
-            <div class="sticky left-0 z-10 border-r bg-card px-2 pt-2 text-right text-xs tabular-nums text-muted-foreground">
+          <div v-for="hour in hours" :key="hour" class="grid border-b border-border/60 last:border-b-0" :style="{ gridTemplateColumns: WEEK_GRID_COLUMNS, minHeight: `${HOUR_ROW_HEIGHT}px` }">
+            <div class="sticky left-0 z-10 border-r border-border/70 bg-card px-2 pt-2 text-right font-mono text-[11px] tabular-nums text-subtle-foreground">
               {{ formatHour(hour) }}
             </div>
             <div
               v-for="(day, dayIndex) in weekDays"
               :key="`${day.key}-${hour}`"
-              class="relative cursor-cell border-r px-2 py-2 last:border-r-0"
-              :class="[day.isToday ? 'bg-accent/30' : '', isSelectingCell(dayIndex, hour) ? 'bg-primary/10' : '']"
+              class="relative cursor-cell border-r border-border/50 px-2 py-2 last:border-r-0"
+              :class="[day.isToday ? 'bg-accent/20' : '', isSelectingCell(dayIndex, hour) ? 'bg-primary/10' : '']"
               @pointerdown="onHourPointerDown(dayIndex, day.date, hour, $event)"
               @pointermove="onHourPointerMove(dayIndex, hour, $event)"
             >
             </div>
           </div>
           <div data-schedule-layer="week" class="pointer-events-none absolute right-0 grid" :style="{ left: `${WEEK_TIME_COLUMN_WIDTH}px`, top: `${WEEK_HEADER_HEIGHT}px`, gridTemplateColumns: WEEK_EVENTS_GRID_COLUMNS, height: `${HOUR_ROW_HEIGHT * 24}px` }">
-            <div v-for="(day, dayIndex) in weekDays" :key="`${day.key}-events`" class="relative border-r last:border-r-0">
-              <div v-if="selectionPreviewStyle(dayIndex)" class="absolute left-2 right-2 z-10 rounded-md border border-primary/30 bg-primary/15" :style="selectionPreviewStyle(dayIndex)!"></div>
-              <div v-if="dragPreviewStyleForDate(day.date)" class="absolute left-2 right-[10%] z-30 rounded-md border border-primary/50 bg-primary/20 shadow-sm" :style="dragPreviewStyleForDate(day.date)!"></div>
-              <div v-if="day.isToday" class="absolute left-0 right-0 z-20 border-t border-primary" :style="{ top: currentTimeTop }">
-                <span class="absolute -left-1 -top-1.5 h-3 w-3 rounded-full bg-primary"></span>
+            <div v-for="(day, dayIndex) in weekDays" :key="`${day.key}-events`" class="relative border-r border-transparent last:border-r-0">
+              <div v-if="selectionPreviewStyle(dayIndex)" class="absolute left-2 right-2 z-10 rounded-lg border border-primary/35 bg-primary/15" :style="selectionPreviewStyle(dayIndex)!"></div>
+              <div v-if="dragPreviewStyleForDate(day.date)" class="absolute left-2 right-[10%] z-30 rounded-lg border border-primary/50 bg-primary/20 shadow-sm" :style="dragPreviewStyleForDate(day.date)!"></div>
+              <div v-if="day.isToday" class="absolute left-0 right-0 z-20 border-t-2 border-primary" :style="{ top: currentTimeTop }">
+                <span class="absolute -left-1.5 -top-1.5 h-2.5 w-2.5 rounded-full bg-primary ring-2 ring-card"></span>
               </div>
               <div
                 v-for="item in getPositionedTasksForDate(day.date)"
@@ -1364,7 +1378,7 @@ useAiRefresh(loadTasks)
                 :style="eventBlockStyle(item)"
               >
                 <div
-                  class="group relative h-full min-h-6 touch-none select-none overflow-hidden rounded-md border border-primary/25 bg-accent/95 px-2 py-1.5 text-xs shadow-sm"
+                  class="group relative h-full min-h-6 touch-none select-none overflow-hidden rounded-lg border border-primary/20 border-l-[3px] border-l-primary bg-accent/90 px-2 py-1 text-xs shadow-xs transition-colors hover:bg-accent"
                   :class="{ 'opacity-55': item.task.done || dragEditingTask?.task.id === item.task.id, 'rounded-t-sm': item.startsBeforeDay, 'rounded-b-sm': item.endsAfterDay, 'border-primary bg-primary/15 ring-1 ring-primary/50': selectedCalendarTaskIds.has(item.task.id) }"
                   @pointerdown.stop="onEventPointerDown(item, $event)"
                   @click="openEditDialog(item.task, $event)"
@@ -1377,8 +1391,8 @@ useAiRefresh(loadTasks)
                       <Circle v-else class="h-3.5 w-3.5" />
                     </button>
                     <div class="min-w-0 flex-1">
-                      <div class="truncate font-medium" :class="{ 'line-through': item.task.done }">{{ item.task.title }}</div>
-                      <div class="truncate tabular-nums text-muted-foreground">{{ formatTaskTime(item.task) }}</div>
+                      <div class="truncate font-medium text-foreground" :class="{ 'line-through': item.task.done }">{{ item.task.title }}</div>
+                      <div class="truncate font-mono text-[10px] tabular-nums text-muted-foreground">{{ formatTaskTime(item.task) }}</div>
                     </div>
                   </div>
                   <span v-if="selectedCalendarTaskIds.has(item.task.id)" class="absolute right-1 top-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-primary text-primary-foreground">
@@ -1388,15 +1402,15 @@ useAiRefresh(loadTasks)
               </div>
             </div>
           </div>
-          <div v-if="!weekHasTasks" class="pointer-events-none absolute left-16 right-0 top-24 text-center text-sm text-muted-foreground">
+          <div v-if="!weekHasTasks" class="pointer-events-none absolute left-16 right-0 top-24 text-center text-xs text-muted-foreground">
             {{ t('schedule.noEventsThisWeek') }}
           </div>
         </div>
       </section>
 
-      <section v-else class="h-full select-none overflow-auto rounded-md border bg-card">
-        <div class="grid min-w-[720px] grid-cols-7 border-b bg-muted/40">
-          <div v-for="label in weekDayLabels" :key="label" class="border-r px-3 py-2 text-xs font-medium text-muted-foreground last:border-r-0">
+      <section v-else class="surface-card h-full select-none overflow-auto rounded-xl">
+        <div class="grid min-w-[720px] grid-cols-7 border-b border-border bg-muted/40">
+          <div v-for="label in weekDayLabels" :key="label" class="border-r border-border/60 px-3 py-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground last:border-r-0">
             {{ label }}
           </div>
         </div>
@@ -1406,17 +1420,17 @@ useAiRefresh(loadTasks)
             :key="cell.key"
             role="button"
             tabindex="0"
-            class="min-h-32 border-r border-b p-2 text-left last:border-r-0 hover:bg-secondary/70"
-            :class="cell.isCurrentMonth ? 'bg-card' : 'bg-muted/30 text-muted-foreground'"
+            class="min-h-32 border-b border-r border-border/60 p-2 text-left transition-colors last:border-r-0 hover:bg-secondary/50"
+            :class="cell.isCurrentMonth ? 'bg-card' : 'bg-muted/25 text-muted-foreground'"
             @click="openMonthCreateDialog(cell.date, $event)"
             @keydown.enter.prevent="openMonthCreateDialog(cell.date)"
             @keydown.space.prevent="openMonthCreateDialog(cell.date)"
           >
             <div class="mb-2 flex items-center justify-between">
-              <span class="inline-flex h-7 min-w-7 items-center justify-center rounded-full px-2 text-sm font-semibold" :class="cell.isToday ? 'bg-primary text-primary-foreground' : ''">
+              <span class="inline-flex h-6 min-w-6 items-center justify-center rounded-full px-1.5 font-mono text-xs font-semibold tabular-nums" :class="cell.isToday ? 'bg-primary text-primary-foreground' : ''">
                 {{ cell.day }}
               </span>
-              <span v-if="cell.tasks.length > MAX_MONTH_EVENTS" class="text-xs text-muted-foreground">
+              <span v-if="cell.tasks.length > MAX_MONTH_EVENTS" class="font-mono text-[10px] text-muted-foreground">
                 +{{ cell.tasks.length - MAX_MONTH_EVENTS }}
               </span>
             </div>
@@ -1424,11 +1438,11 @@ useAiRefresh(loadTasks)
               <div
                 v-for="task in cell.tasks.slice(0, MAX_MONTH_EVENTS)"
                 :key="task.id"
-                class="truncate rounded-sm bg-accent px-2 py-1 text-xs"
+                class="truncate rounded-md border-l-2 border-l-primary bg-accent/80 px-2 py-0.5 text-[11px] transition-colors hover:bg-accent"
                 :class="{ 'opacity-55 line-through': task.done, 'bg-primary/15 ring-1 ring-primary/50': selectedCalendarTaskIds.has(task.id) }"
                 @click.stop="onMonthTaskClick(task, $event)"
               >
-                <span class="tabular-nums text-muted-foreground">{{ formatTaskTime(task) }}</span>
+                <span class="font-mono text-[10px] tabular-nums text-muted-foreground">{{ formatTaskTime(task) }}</span>
                 {{ task.title }}
               </div>
             </div>
@@ -1436,74 +1450,74 @@ useAiRefresh(loadTasks)
         </div>
       </section>
 
-      <aside ref="editorPanelRef" v-if="dialogOpen" class="fixed z-50 max-h-[calc(100vh-2rem)] overflow-auto rounded-xl border bg-card p-4 shadow-2xl" :style="editorPanelStyle">
+      <aside ref="editorPanelRef" v-if="dialogOpen" class="surface-overlay fixed z-50 max-h-[calc(100vh-2rem)] overflow-auto rounded-xl p-4" :style="editorPanelStyle">
       <form @submit.prevent="saveTask">
-        <div class="mb-4 flex items-center justify-between">
-          <h2 class="text-lg font-semibold">{{ editingTask ? t('schedule.editTask') : t('schedule.addTask') }}</h2>
-          <button class="rounded-sm p-1 text-muted-foreground hover:bg-secondary hover:text-foreground" type="button" @click="closeDialog">
+        <div class="mb-3.5 flex items-center justify-between">
+          <h2 class="text-sm font-semibold text-foreground">{{ editingTask ? t('schedule.editTask') : t('schedule.addTask') }}</h2>
+          <button class="rounded-md p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground" type="button" @click="closeDialog">
             <X class="h-4 w-4" />
           </button>
         </div>
 
-        <div class="space-y-4">
-          <Input v-model="taskForm.title" :placeholder="t('schedule.taskTitle')" autofocus />
-          <label class="space-y-1 text-sm">
-            <span class="text-muted-foreground">{{ t('schedule.taskGroup') }}</span>
-            <select v-model="taskForm.columnId" data-schedule-task-group-select class="h-10 w-full rounded-md border bg-background px-3 text-sm">
+        <div class="space-y-3.5">
+          <Input v-model="taskForm.title" :placeholder="t('schedule.taskTitle')" autofocus class="text-sm" />
+          <label class="block space-y-1 text-xs">
+            <span class="font-medium text-muted-foreground">{{ t('schedule.taskGroup') }}</span>
+            <select v-model="taskForm.columnId" data-schedule-task-group-select class="h-9 w-full rounded-lg border border-input bg-background px-2.5 text-xs outline-none focus:border-ring">
               <option v-for="column in editorTaskColumns" :key="column.columnId || column.label" :value="column.columnId">
                 {{ column.label }}
               </option>
             </select>
           </label>
           <div class="grid gap-3 sm:grid-cols-2">
-            <div class="space-y-1 text-sm">
-              <span class="text-muted-foreground">{{ t('schedule.startTime') }}</span>
-              <div class="grid grid-cols-[1fr_auto] gap-2">
-                <Input v-model="taskForm.startDate" type="date" />
-                <Input v-model="taskForm.startTime" class="w-28" type="time" />
+            <div class="space-y-1 text-xs">
+              <span class="font-medium text-muted-foreground">{{ t('schedule.startTime') }}</span>
+              <div class="grid grid-cols-[1fr_auto] gap-1.5">
+                <Input v-model="taskForm.startDate" type="date" class="h-9 text-xs" />
+                <Input v-model="taskForm.startTime" class="h-9 w-24 text-xs" type="time" />
               </div>
             </div>
-            <div class="space-y-1 text-sm">
-              <span class="text-muted-foreground">{{ t('schedule.endTime') }}</span>
-              <div class="grid grid-cols-[1fr_auto] gap-2">
-                <Input v-model="taskForm.endDate" type="date" />
-                <Input v-model="taskForm.endTime" class="w-28" type="time" />
+            <div class="space-y-1 text-xs">
+              <span class="font-medium text-muted-foreground">{{ t('schedule.endTime') }}</span>
+              <div class="grid grid-cols-[1fr_auto] gap-1.5">
+                <Input v-model="taskForm.endDate" type="date" class="h-9 text-xs" />
+                <Input v-model="taskForm.endTime" class="h-9 w-24 text-xs" type="time" />
               </div>
             </div>
           </div>
           <div class="grid gap-3 sm:grid-cols-2">
-            <label class="space-y-1 text-sm">
-              <span class="text-muted-foreground">{{ t('schedule.reminderMinutes') }}</span>
-              <Input v-model.number="taskForm.reminderMinutes" min="0" type="number" />
+            <label class="block space-y-1 text-xs">
+              <span class="font-medium text-muted-foreground">{{ t('schedule.reminderMinutes') }}</span>
+              <Input v-model.number="taskForm.reminderMinutes" min="0" type="number" class="h-9 text-xs" />
             </label>
-            <label class="space-y-1 text-sm">
-              <span class="text-muted-foreground">{{ t('schedule.repeat') }}</span>
-              <select v-model="taskForm.repeatType" class="h-10 w-full rounded-md border bg-background px-3 text-sm">
+            <label class="block space-y-1 text-xs">
+              <span class="font-medium text-muted-foreground">{{ t('schedule.repeat') }}</span>
+              <select v-model="taskForm.repeatType" class="h-9 w-full rounded-lg border border-input bg-background px-2.5 text-xs outline-none focus:border-ring">
                 <option v-for="option in repeatOptions" :key="option.value" :value="option.value">
                   {{ option.label }}
                 </option>
               </select>
             </label>
           </div>
-          <label class="flex items-center gap-2 text-sm">
-            <input v-model="taskForm.done" type="checkbox" />
+          <label class="flex items-center gap-2 text-xs font-medium text-foreground">
+            <input v-model="taskForm.done" type="checkbox" class="accent-primary" />
             <span>{{ t('schedule.markDone') }}</span>
           </label>
         </div>
 
-        <div class="mt-5 flex flex-wrap items-center gap-2">
-          <button v-if="editingTask" class="inline-flex h-9 items-center gap-2 rounded-md border px-3 text-sm text-muted-foreground hover:bg-secondary" type="button" @click="removeFromSchedule(editingTask)">
-            <X class="h-4 w-4" />
+        <div class="mt-4 flex flex-wrap items-center gap-2 border-t border-border pt-3.5">
+          <button v-if="editingTask" class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border px-2.5 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground" type="button" @click="removeFromSchedule(editingTask)">
+            <X class="h-3.5 w-3.5" />
             {{ t('schedule.removeFromSchedule') }}
           </button>
-          <button v-if="editingTask" class="inline-flex h-9 items-center gap-2 rounded-md border px-3 text-sm text-destructive hover:bg-destructive/10" type="button" @click="deleteTask(editingTask)">
-            <Trash2 class="h-4 w-4" />
+          <button v-if="editingTask" class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-destructive/30 px-2.5 text-xs text-destructive transition-colors hover:bg-destructive/10" type="button" @click="deleteTask(editingTask)">
+            <Trash2 class="h-3.5 w-3.5" />
             {{ t('schedule.deleteTask') }}
           </button>
-          <button class="ml-auto inline-flex h-9 items-center justify-center rounded-md border px-4 text-sm hover:bg-secondary" type="button" @click="closeDialog">
+          <button class="ml-auto inline-flex h-8 items-center justify-center rounded-lg border border-border px-3 text-xs hover:bg-secondary" type="button" @click="closeDialog">
             {{ t('common.cancel') }}
           </button>
-          <button class="inline-flex h-9 items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90" type="submit" :disabled="!taskForm.title.trim()">
+          <button class="inline-flex h-8 items-center justify-center rounded-lg bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-45" type="submit" :disabled="!taskForm.title.trim()">
             {{ t('common.save') }}
           </button>
         </div>
@@ -1512,16 +1526,16 @@ useAiRefresh(loadTasks)
 
       <div
         v-if="selectedCalendarTaskCount > 0"
-        class="fixed bottom-6 left-1/2 z-40 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-lg border bg-card px-4 py-3 shadow-lg"
+        class="surface-overlay fixed bottom-6 left-1/2 z-40 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-xl px-3.5 py-2.5"
         @click.stop
       >
-        <span class="mr-2 text-sm text-muted-foreground">{{ selectedCalendarCountLabel() }}</span>
-        <button class="inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-sm text-destructive hover:bg-destructive/10" type="button" @click="bulkDeleteSelectedCalendarTasks">
-          <Trash2 class="h-4 w-4" />
+        <span class="mr-1 text-xs font-medium text-muted-foreground">{{ selectedCalendarCountLabel() }}</span>
+        <button class="inline-flex h-7 items-center gap-1.5 rounded-lg border border-destructive/30 px-2.5 text-xs text-destructive hover:bg-destructive/10" type="button" @click="bulkDeleteSelectedCalendarTasks">
+          <Trash2 class="h-3.5 w-3.5" />
           {{ t('schedule.bulkDelete') }}
         </button>
-        <button class="inline-flex h-8 w-8 items-center justify-center rounded-md border text-muted-foreground hover:bg-secondary" type="button" :title="t('schedule.clearSelection')" @click="clearCalendarTaskSelection">
-          <X class="h-4 w-4" />
+        <button class="inline-flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-secondary hover:text-foreground" type="button" :title="t('schedule.clearSelection')" @click="clearCalendarTaskSelection">
+          <X class="h-3.5 w-3.5" />
         </button>
       </div>
     </main>

@@ -25,6 +25,11 @@ const routes = [
     name: "clipboard-popup",
     component: () => import("$lib/components/ClipboardPopup.vue"),
   },
+  {
+    path: "/disk-access-guide",
+    name: "disk-access-guide",
+    component: () => import("$lib/components/DiskAccessGuidePopup.vue"),
+  },
 ];
 
 const router = createRouter({
@@ -51,7 +56,7 @@ async function getRuntimePlatform(): Promise<RuntimePlatform> {
 
 // Mobile route guard: redirect disabled features only on mobile runtime platforms.
 router.beforeEach(async (to) => {
-  if (to.name === "clipboard-popup") return;
+  if (to.name === "clipboard-popup" || to.name === "disk-access-guide") return;
 
   const platform = await getRuntimePlatform();
   if (platform !== "android" && platform !== "ios") return;

@@ -17,6 +17,9 @@ import { Tabs, TabsList, TabsTrigger } from '$lib/components/ui/tabs'
 import { Button } from '$lib/components/ui/button'
 import { Input } from '$lib/components/ui/input'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '$lib/components/ui/dialog'
+import { useToastStore } from '$lib/stores/toastStore'
+
+const toastStore = useToastStore()
 
 type Tab = 'databases' | 'users' | 'transfer' | 'settings';
 type ServerUser = { user: string; host: string; plugin: string };
@@ -392,18 +395,24 @@ onUnmounted(() => unlistenTransferProgress?.())
   <div>
     <div class="min-h-full bg-background">
       <div class="max-w-6xl mx-auto px-6 py-7">
-        <div class="flex items-center justify-between mb-6">
-          <div class="flex items-center gap-3">
-            <div class="w-10 h-10 rounded-xl bg-primary text-primary-foreground flex items-center justify-center">
-              <Database class="w-5 h-5" />
+        <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5">
+            <div class="flex h-8 w-8 items-center justify-center rounded-lg bg-accent text-primary">
+              <Database class="h-4 w-4" />
             </div>
-            <div><h1 class="text-2xl font-bold">MySQL 管理器</h1>
-              <p class="text-sm text-muted-foreground">管理数据库、独立用户和数据迁移</p></div>
+            <div>
+              <h1 class="text-lg font-semibold tracking-tight text-foreground">MySQL 管理器</h1>
+              <p class="text-xs text-muted-foreground">管理数据库、独立用户和数据迁移</p>
+            </div>
           </div>
           <span
-            class="text-xs rounded-full px-3 py-1.5 border"
-            :class="connected ? 'bg-emerald-50 text-emerald-700' : 'bg-card text-muted-foreground'"
-          >{{ connected ? `${config.user}@${config.host}:${config.port}` : '未连接' }}</span></div>
+            class="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono text-xs"
+            :class="connected ? 'border-success/30 bg-success/10 text-success' : 'border-border bg-card text-muted-foreground'"
+          >
+            <span class="h-1.5 w-1.5 rounded-full" :class="connected ? 'bg-success' : 'bg-muted-foreground/50'" />
+            {{ connected ? `${config.user}@${config.host}:${config.port}` : '未连接' }}
+          </span>
+        </div>
         <Tabs v-model="activeTab" class="mb-6 w-fit">
           <TabsList>
             <TabsTrigger v-for="tab in [{ id: 'databases', text: '数据库管理', icon: Database }, { id: 'users', text: '用户管理', icon: Users }, { id: 'transfer', text: '导入导出', icon: FileUp }, { id: 'settings', text: '系统配置', icon: Settings }]" :key="tab.id" :value="tab.id">
@@ -674,7 +683,7 @@ onUnmounted(() => unlistenTransferProgress?.())
             class="credential-row"
           >
             <div><span>{{ label }}</span><strong>{{ value }}</strong></div>
-            <button class="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-card hover:text-foreground" @click="writeText(String(value))">
+            <button class="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-card hover:text-foreground" @click="writeText(String(value)); toastStore.success('已复制')">
               <Copy class="w-4 h-4" />
             </button>
           </div>
@@ -737,31 +746,35 @@ onUnmounted(() => unlistenTransferProgress?.())
 }
 
 .panel {
-  @apply rounded-xl border bg-card shadow-sm;
+  @apply rounded-xl border border-border bg-card shadow-xs;
 }
 
 .field-label {
-  @apply flex flex-col gap-1.5 text-sm;
+  @apply flex flex-col gap-1.5 text-xs font-medium text-muted-foreground;
+}
+
+.field-label input {
+  @apply h-9 w-full rounded-lg border border-input bg-background px-3 text-xs text-foreground outline-none focus:border-ring;
 }
 
 .field-label select {
-  @apply h-10 w-full rounded-md border border-input bg-card px-3 outline-none text-sm;
+  @apply h-9 w-full rounded-lg border border-input bg-background px-3 text-xs text-foreground outline-none focus:border-ring;
 }
 
 .message-box {
-  @apply flex items-center gap-2 px-4 py-3 mb-5 rounded-xl border text-sm;
+  @apply mb-4 flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs;
 }
 
 .empty-state {
-  @apply min-h-72 rounded-xl border border-dashed bg-card flex flex-col items-center justify-center p-8;
+  @apply flex min-h-64 flex-col items-center justify-center rounded-xl border border-dashed border-border bg-card/60 p-8;
 }
 
 table th {
-  @apply bg-secondary px-4 py-3 text-left text-xs border-b text-muted-foreground;
+  @apply border-b border-border bg-muted/50 px-4 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground;
 }
 
 table td {
-  @apply px-4 py-4 text-sm border-b;
+  @apply border-b border-border/70 px-4 py-3 text-xs;
 }
 
 .user-chip, .action-link {

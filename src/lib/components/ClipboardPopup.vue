@@ -72,6 +72,13 @@ async function copyEntry(entry: ClipboardEntry) {
   }
 }
 
+async function refreshAccessibilityStatus() {
+  try {
+    const trusted = await invoke<boolean>('check_accessibility_permission')
+    if (trusted) permissionDenied.value = false
+  } catch {}
+}
+
 async function openSettings() {
   await invoke('open_accessibility_settings')
   permissionDenied.value = false
@@ -153,6 +160,7 @@ onMounted(async () => {
     search.value = ''
     selectedIndex.value = 0
     void loadEntries()
+    void refreshAccessibilityStatus()
     requestAnimationFrame(() => {
       searchInput.value?.focus({ preventScroll: true })
     })
@@ -175,70 +183,73 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="h-screen p-3 bg-transparent">
-    <div class="h-full flex flex-col bg-card/95 backdrop-blur-xl text-foreground rounded-2xl overflow-hidden border">
-      <div data-tauri-drag-region class="flex items-center gap-2 px-4 py-3 border-b">
-        <Scissors class="w-4 h-4 text-primary" />
-        <span class="text-sm font-semibold flex-1">{{ t('clipboardExt.popup') }}</span>
-        <button class="p-1.5 text-muted-foreground hover:text-red-500" @click="closePopup()">
-          <X class="w-4 h-4" />
+  <div class="h-screen bg-transparent p-3">
+    <div class="surface-overlay flex h-full flex-col overflow-hidden rounded-xl bg-popover/95 text-foreground backdrop-blur-xl">
+      <div data-tauri-drag-region class="flex items-center gap-2 border-b border-border px-3.5 py-2.5">
+        <Scissors class="h-3.5 w-3.5 text-primary" />
+        <span class="flex-1 text-xs font-semibold">{{ t('clipboardExt.popup') }}</span>
+        <button class="rounded-md p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground" @click="closePopup()">
+          <X class="h-3.5 w-3.5" />
         </button>
       </div>
-      <div v-if="permissionDenied" class="mx-3 mt-2 p-3 rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30">
+      <div v-if="permissionDenied" class="mx-3 mt-2 rounded-lg border border-warning/35 bg-warning/10 p-2.5">
         <div class="flex items-start gap-2">
-          <TriangleAlert class="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-          <div class="flex-1 min-w-0">
-            <p class="text-xs font-medium text-amber-700 dark:text-amber-400">{{ t('clipboardExt.permTitle') }}</p>
-            <p class="text-[11px] text-amber-600/80 dark:text-amber-400/70 mt-0.5">{{ t('clipboardExt.permBody') }}</p>
-            <button class="mt-2 px-2.5 py-1 rounded-md bg-amber-500 text-white text-[11px] font-medium transition-colors hover:bg-amber-600" @click="openSettings">
+          <TriangleAlert class="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+          <div class="min-w-0 flex-1">
+            <p class="text-xs font-medium text-foreground">{{ t('clipboardExt.permTitle') }}</p>
+            <p class="mt-0.5 text-[11px] text-muted-foreground">{{ t('clipboardExt.permBody') }}</p>
+            <button class="mt-2 rounded-md bg-warning px-2.5 py-1 text-[11px] font-medium text-white transition-opacity hover:opacity-90" @click="openSettings">
               {{ t('clipboardExt.permOpen') }}
             </button>
           </div>
         </div>
       </div>
-      <div class="px-3 py-2 border-b">
-        <div class="flex items-center gap-2 px-2 py-1.5 rounded-lg bg-secondary">
-          <Search class="w-3.5 h-3.5 text-muted-foreground" />
-          <input ref="searchInput" v-model="search" class="flex-1 bg-transparent text-sm outline-none" :placeholder="t('clipboardExt.filterPlaceholder')" />
-          <button v-if="search" @click="search = ''">
-            <X class="w-3 h-3" />
+      <div class="border-b border-border px-3 py-2">
+        <div class="flex items-center gap-2 rounded-lg border border-border bg-background px-2.5 py-1.5 focus-within:border-primary/50">
+          <Search class="h-3.5 w-3.5 text-muted-foreground" />
+          <input ref="searchInput" v-model="search" class="flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground" :placeholder="t('clipboardExt.filterPlaceholder')" />
+          <button v-if="search" class="text-muted-foreground hover:text-foreground" @click="search = ''">
+            <X class="h-3 w-3" />
           </button>
         </div>
       </div>
-      <div ref="listContainer" class="flex-1 overflow-y-auto p-1.5 space-y-0.5">
+      <div ref="listContainer" class="flex-1 space-y-0.5 overflow-y-auto p-1.5">
         <div
           v-for="(entry, index) in filteredEntries"
           :key="entry.id"
-          class="group flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer transition-colors"
+          class="group flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 transition-colors"
           :class="index === selectedIndex
-            ? 'bg-accent text-accent-foreground ring-1 ring-ring'
-            : 'hover:bg-accent'"
+            ? 'bg-accent text-accent-foreground'
+            : 'hover:bg-secondary/70'"
           role="button"
           tabindex="0"
           @click="copyEntry(entry)"
           @mouseenter="selectedIndex = index"
         >
-          <ClipboardImage v-if="isImage(entry)" :id="entry.id" :content="entry.content" class="w-10 h-10" />
-          <FileText v-else-if="entry.content_type === 'file'" class="w-4 h-4 text-amber-500" />
-          <Type v-else class="w-4 h-4 text-blue-400" />
-          <span class="flex-1 min-w-0 text-xs truncate">{{ preview(entry) }}</span>
-          <span class="text-[10px] text-muted-foreground">{{ timeAgo(entry.created_at) }}</span>
-          <div class="flex opacity-0 group-hover:opacity-100">
-            <button class="p-1 text-primary" @click.stop="copyEntry(entry)">
-              <Copy class="w-3 h-3" />
+          <ClipboardImage v-if="isImage(entry)" :id="entry.id" :content="entry.content" class="h-9 w-9 shrink-0 rounded-md" />
+          <FileText v-else-if="entry.content_type === 'file'" class="h-3.5 w-3.5 shrink-0 text-warning" />
+          <Type v-else class="h-3.5 w-3.5 shrink-0 text-primary" />
+          <span class="min-w-0 flex-1 truncate text-xs">{{ preview(entry) }}</span>
+          <span class="font-mono text-[10px] tabular-nums text-subtle-foreground">{{ timeAgo(entry.created_at) }}</span>
+          <div class="flex opacity-0 transition-opacity group-hover:opacity-100">
+            <button class="rounded p-1 text-primary hover:bg-background/60" @click.stop="copyEntry(entry)">
+              <Copy class="h-3 w-3" />
             </button>
-            <button class="p-1 text-red-400" @click.stop="deleteEntry(entry.id)">
-              <X class="w-3 h-3" />
+            <button class="rounded p-1 text-destructive hover:bg-destructive/10" @click.stop="deleteEntry(entry.id)">
+              <X class="h-3 w-3" />
             </button>
           </div>
         </div>
-        <div v-if="filteredEntries.length === 0" class="text-center py-8 text-muted-foreground text-xs">
+        <div v-if="filteredEntries.length === 0" class="py-8 text-center text-xs text-muted-foreground">
           {{ search ? t('clipboardExt.noMatch') : t('clipboard.noHistory') }}
         </div>
       </div>
-      <div class="px-3 py-1.5 border-t flex justify-between text-[10px] text-muted-foreground">
+      <div class="flex items-center justify-between border-t border-border bg-muted/40 px-3 py-1.5 text-[10px] text-muted-foreground">
         <span>{{ filteredEntries.length }} {{ t('clipboardExt.items') }}</span>
-        <span>↑↓ {{ t('clipboardExt.navigate') }} · Enter {{ t('clipboardExt.paste') }}</span>
+        <span class="flex items-center gap-1.5">
+          <kbd class="kbd-chip">↑↓</kbd> {{ t('clipboardExt.navigate') }}
+          <kbd class="kbd-chip">↵</kbd> {{ t('clipboardExt.paste') }}
+        </span>
       </div>
     </div>
   </div>

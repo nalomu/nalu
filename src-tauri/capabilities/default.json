@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Capability for the main window and clipboard popup",
-  "windows": ["main", "clipboard-popup"],
+  "windows": ["main", "clipboard-popup", "disk-access-guide"],
   "permissions": [
     "core:default",
     "opener:default",

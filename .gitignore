@@ -18,9 +18,11 @@ mobile/android/.gradle/
 mobile/android/build/
 mobile/android/app/build/
 
-# Android signing keys (generated locally, CI uses secrets)
+# Android & macOS signing keys (generated locally, CI uses secrets)
 *.keystore
 *.jks
+*.p12
+.signing/
 
 # Server runtime data
 data/

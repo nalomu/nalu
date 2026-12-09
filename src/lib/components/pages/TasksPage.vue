@@ -9,10 +9,15 @@ import { useI18n } from '$lib/i18n'
 import { Input } from '$lib/components/ui/input'
 import { useAiRefresh } from '$lib/composables/useAiRefresh'
 import { useSettingsStore, type TaskGroupNamingStrategy } from '$lib/stores/settingsStore'
+import { useToastStore } from '$lib/stores/toastStore'
+import { useConfirmStore } from '$lib/stores/confirmStore'
+import Badge from '$lib/components/ui/Badge.vue'
 import { legacyBrowserTasks } from '$lib/data/legacyBrowserTasks'
 import MobileTasksPage from './MobileTasksPage.vue'
 
 const settings = useSettingsStore()
+const toastStore = useToastStore()
+const confirmStore = useConfirmStore()
 const { locale, t } = useI18n()
 const LOCAL_CALENDAR_TASKS_KEY = 'nalu-dev-calendar-tasks'
 const LOCAL_TASK_COLUMNS_KEY = 'nalu-dev-task-columns'
@@ -790,7 +795,13 @@ async function bulkSetTasksDone(done: boolean) {
 async function bulkDeleteSelectedTasks() {
   const ids = selectedTaskIdsInDisplayOrder()
   if (ids.length === 0) return
-  if (!window.confirm(t('tasks.bulkDeleteConfirm'))) return
+  const ok = await confirmStore.confirm({
+    title: t('shell.bulkDeleteTitle'),
+    message: t('tasks.bulkDeleteConfirm'),
+    confirmText: t('tasks.bulkDelete'),
+    destructive: true,
+  })
+  if (!ok) return
   try {
     const snapshots: TaskSnapshot[] = isTauriRuntime()
       ? await invoke('bulk_delete_tasks_with_snapshot', { ids })
@@ -1143,16 +1154,14 @@ async function deleteColumn(col: TaskColumn) {
   }
 }
 
-// Toast management
+// Toast management (routed to GlobalToast)
 function showToast(message: string, undoAction: (() => Promise<void>) | null) {
-  if (toastTimer) clearTimeout(toastTimer)
-  toastMessage.value = message
-  toastUndoAction.value = undoAction
-  toastVisible.value = true
-  toastTimer = setTimeout(() => {
-    toastVisible.value = false
-    toastUndoAction.value = null
-  }, 5000)
+  toastStore.show(message, {
+    variant: undoAction ? 'default' : 'success',
+    duration: undoAction ? 5500 : 2600,
+    actionLabel: undoAction ? t('tasks.undo') : undefined,
+    onAction: undoAction ?? undefined,
+  })
 }
 
 async function doUndo() {
@@ -1722,77 +1731,108 @@ useAiRefresh(loadBoard)
 
 <template>
   <MobileTasksPage v-if="isMobilePlatform" />
-  <div v-else class="h-full flex flex-col">
-    <!-- Header -->
-    <div :class="isCompactWidth ? 'px-3 pt-3 pb-2' : 'px-6 pt-6 pb-3'">
-      <div class="mb-4 flex flex-wrap items-center gap-3">
-        <h1 class="text-2xl font-bold mr-auto">{{ t('tasks.title') }}</h1>
+  <div v-else class="flex h-full flex-col">
+    <!-- Linear-style compact workbench toolbar -->
+    <div
+      class="shrink-0 border-b border-border bg-background/80 backdrop-blur-sm"
+      :class="isCompactWidth ? 'px-3 py-3' : 'px-6 py-3.5'"
+    >
+      <div class="flex flex-wrap items-center gap-2.5">
+        <div class="mr-auto flex items-center gap-2">
+          <h1 class="text-lg font-semibold tracking-tight text-foreground">{{ t('tasks.title') }}</h1>
+          <Badge variant="secondary">{{ filteredGroups.reduce((sum, g) => sum + incompleteTaskCount(g), 0) }}</Badge>
+        </div>
+
+        <!-- Inline search -->
+        <div class="relative w-56 sm:w-64">
+          <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+          <input
+            v-model="searchQuery"
+            type="text"
+            class="h-8 w-full rounded-lg border border-border bg-card pl-8 pr-7 text-xs text-foreground outline-none transition-colors placeholder:text-muted-foreground focus:border-primary/50 focus:ring-2 focus:ring-primary/15"
+            :placeholder="t('tasks.search')"
+          />
+          <button
+            v-if="searchQuery"
+            type="button"
+            class="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
+            @click="searchQuery = ''"
+          >
+            <X class="h-3 w-3" />
+          </button>
+        </div>
+
+        <!-- Board settings popover -->
         <div class="relative" data-group-settings>
           <button
-            class="inline-flex items-center justify-center h-8 w-8 rounded-md border transition-colors hover:bg-secondary"
+            type="button"
+            class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            :class="{ 'border-primary/40 bg-accent text-accent-foreground': groupSettingsOpen }"
             :title="t('tasks.groupNamingSettings')"
             @click.stop="toggleGroupSettings"
           >
-            <Settings2 class="w-4 h-4" />
+            <Settings2 class="h-3.5 w-3.5" />
           </button>
           <div
             v-if="groupSettingsOpen"
-            class="absolute right-0 top-10 z-20 w-80 rounded-lg border bg-popover p-3 shadow-lg"
+            class="surface-overlay absolute right-0 top-10 z-30 w-80 rounded-xl p-3.5"
             @click.stop
           >
             <div class="mb-3">
-              <h2 class="text-sm font-semibold">{{ t('tasks.groupNamingSettings') }}</h2>
-              <p class="mt-1 text-xs text-muted-foreground">{{ t('tasks.groupNamingDesc') }}</p>
+              <h2 class="text-xs font-semibold text-foreground">{{ t('tasks.groupNamingSettings') }}</h2>
+              <p class="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">{{ t('tasks.groupNamingDesc') }}</p>
             </div>
-            <div class="mb-3 space-y-2 border-b pb-3">
+            <div class="mb-3 space-y-1.5 border-b border-border pb-3">
               <button
-                class="flex h-9 w-full items-center justify-between rounded-md border px-3 text-left text-xs transition-colors hover:bg-secondary"
-                :class="showFutureRecurring ? 'border-primary bg-primary/10 text-primary' : ''"
+                class="flex h-8 w-full items-center justify-between rounded-lg border px-2.5 text-left text-xs transition-colors hover:bg-secondary"
+                :class="showFutureRecurring ? 'border-primary/40 bg-accent text-accent-foreground' : 'border-border'"
                 type="button"
                 @click="toggleFutureRecurring"
               >
                 <span>{{ t('tasks.showFutureRecurring') }}</span>
-                <span class="h-2 w-2 rounded-full" :class="showFutureRecurring ? 'bg-primary' : 'bg-muted-foreground/40'"></span>
+                <span class="h-2 w-2 rounded-full" :class="showFutureRecurring ? 'bg-primary' : 'bg-muted-foreground/35'"></span>
               </button>
               <button
-                class="flex h-9 w-full items-center justify-between rounded-md border px-3 text-left text-xs transition-colors hover:bg-secondary"
-                :class="showCompletedPastDateGroups ? 'border-primary bg-primary/10 text-primary' : ''"
+                class="flex h-8 w-full items-center justify-between rounded-lg border px-2.5 text-left text-xs transition-colors hover:bg-secondary"
+                :class="showCompletedPastDateGroups ? 'border-primary/40 bg-accent text-accent-foreground' : 'border-border'"
                 type="button"
                 @click="toggleCompletedPastDateGroups"
               >
                 <span>{{ t('tasks.showCompletedPastGroups') }}</span>
-                <span class="h-2 w-2 rounded-full" :class="showCompletedPastDateGroups ? 'bg-primary' : 'bg-muted-foreground/40'"></span>
+                <span class="h-2 w-2 rounded-full" :class="showCompletedPastDateGroups ? 'bg-primary' : 'bg-muted-foreground/35'"></span>
               </button>
             </div>
-            <div class="grid grid-cols-2 gap-2">
+            <div class="grid grid-cols-2 gap-1.5">
               <button
                 v-for="option in groupNamingOptions"
                 :key="option.id"
-                class="h-9 rounded-md border px-3 text-left text-xs transition-colors"
-                :class="settings.taskGroupNaming.strategy === option.id ? 'border-primary bg-primary/10 text-primary' : 'hover:bg-secondary'"
+                class="h-8 rounded-lg border px-2.5 text-left text-xs transition-colors"
+                :class="settings.taskGroupNaming.strategy === option.id ? 'border-primary/40 bg-accent font-medium text-accent-foreground' : 'border-border hover:bg-secondary'"
                 @click="setGroupNamingStrategy(option.id)"
               >
                 {{ t(option.label) }}
               </button>
             </div>
-            <label class="mt-3 block text-xs font-medium text-muted-foreground" for="task-group-fallback-name">
+            <label class="mt-3 block text-[11px] font-medium text-muted-foreground" for="task-group-fallback-name">
               {{ t('tasks.groupNamingFallback') }}
             </label>
             <Input
               id="task-group-fallback-name"
               v-model="settings.taskGroupNaming.fallbackName"
-              class="mt-1 h-8"
+              class="mt-1 h-8 text-xs"
               :placeholder="t('tasks.groupNamingFallbackDefault')"
               @blur="saveGroupNamingFallback"
               @keydown.enter.prevent="saveGroupNamingFallback"
             />
           </div>
         </div>
+
+        <!-- Add group -->
         <div v-if="addingGroup" class="flex items-center gap-2">
           <Input
             v-model="newGroupName"
             data-group-add-input
-            class="h-8 w-44"
+            class="h-8 w-44 text-xs"
             :placeholder="t('tasks.groupName')"
             :disabled="savingNewGroup"
             @keydown="onAddGroupKeydown"
@@ -1801,32 +1841,25 @@ useAiRefresh(loadBoard)
         </div>
         <button
           v-else
-          class="inline-flex items-center gap-1.5 h-8 px-3 rounded-md text-sm border transition-colors hover:bg-secondary disabled:opacity-50"
+          type="button"
+          class="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground shadow-xs transition-colors hover:bg-primary/90 disabled:opacity-50"
           :disabled="isSearching"
           @click="startAddGroup"
         >
-          <Plus class="w-4 h-4" />
+          <Plus class="h-3.5 w-3.5" />
           <span>{{ t('tasks.addGroup') }}</span>
         </button>
       </div>
-      <!-- Search bar -->
-      <div class="relative max-w-md">
-        <Search class="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-        <Input
-          v-model="searchQuery"
-          class="pl-9"
-          :placeholder="t('tasks.search')"
-        />
-      </div>
-      <div v-if="isSearching" class="text-xs text-muted-foreground mt-2">
+
+      <div v-if="isSearching" class="mt-2 text-[11px] text-muted-foreground">
         {{ t('tasks.searchDragDisabled') }}
       </div>
     </div>
 
     <!-- Board -->
-    <div class="flex-1 overflow-y-auto px-6 pb-6" @click="clearTaskSelection">
+    <div class="flex-1 overflow-y-auto px-6 py-4" @click="clearTaskSelection">
       <!-- No results -->
-      <div v-if="isSearching && filteredGroups.length === 0" class="text-center py-12 text-muted-foreground text-sm">
+      <div v-if="isSearching && filteredGroups.length === 0" class="py-12 text-center text-sm text-muted-foreground">
         {{ t('tasks.searchNoResults') }}
       </div>
 
@@ -1836,27 +1869,27 @@ useAiRefresh(loadBoard)
         :key="group.project"
         class="mb-6"
         :data-task-group-target="group.project"
-        :class="{ 'ring-2 ring-primary/30 rounded-md': dropTargetTaskGroupProject === group.project }"
+        :class="{ 'rounded-xl ring-2 ring-primary/35': dropTargetTaskGroupProject === group.project }"
       >
         <!-- Group header -->
         <div
-          class="flex items-center gap-2 py-2 cursor-pointer select-none group"
+          class="group mb-2 flex cursor-pointer select-none items-center gap-2 rounded-lg px-1 py-1.5 transition-colors hover:bg-secondary/50"
           :data-task-group="group.project"
           :data-task-group-target="group.project"
           :class="{
             'opacity-50': draggedGroupProject === group.project,
-            'ring-2 ring-primary/30 rounded-md': dropTargetGroupProject === group.project,
+            'ring-2 ring-primary/35': dropTargetGroupProject === group.project,
           }"
           @click="onGroupHeaderClick(group.project)"
           @pointerdown="onGroupPointerDown($event, group.project)"
         >
-          <ChevronDown v-if="isGroupExpanded(group.project)" class="w-4 h-4 text-muted-foreground transition-transform" />
-          <ChevronRight v-else class="w-4 h-4 text-muted-foreground transition-transform" />
+          <ChevronDown v-if="isGroupExpanded(group.project)" class="h-3.5 w-3.5 text-muted-foreground transition-transform" />
+          <ChevronRight v-else class="h-3.5 w-3.5 text-muted-foreground transition-transform" />
           <input
             v-if="editingGroupProject === group.project"
             v-model="editGroupName"
             :data-group-edit-input="group.project"
-            class="h-7 w-44 text-sm font-semibold bg-transparent border-b border-primary outline-none"
+            class="h-6 w-44 border-b border-primary bg-transparent text-xs font-semibold outline-none"
             :disabled="savingGroupRename"
             @click.stop
             @keydown="onEditGroupKeydown"
@@ -1864,12 +1897,12 @@ useAiRefresh(loadBoard)
           />
           <span
             v-else
-            class="font-semibold text-sm"
+            class="text-[13px] font-semibold tracking-tight text-foreground"
             :class="group.project === 'default' ? 'cursor-default' : 'cursor-text'"
             @dblclick.stop="startEditGroup(group.project)"
           >{{ displayGroupName(group.project) }}</span>
-          <span class="text-xs text-muted-foreground">
-            ({{ incompleteTaskCount(group) }}/{{ totalTaskCount(group) }})
+          <span class="rounded-md bg-secondary px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-muted-foreground">
+            {{ incompleteTaskCount(group) }}/{{ totalTaskCount(group) }}
           </span>
           <div
             class="relative ml-auto flex items-center gap-1 transition-opacity"
@@ -1877,45 +1910,46 @@ useAiRefresh(loadBoard)
             data-group-menu
           >
             <button
-              class="p-1 rounded transition-colors hover:bg-secondary"
+              type="button"
+              class="rounded-md p-1 transition-colors hover:bg-secondary"
               :title="t('tasks.groupActions')"
               @click.stop="toggleGroupMenu(group.project)"
             >
-              <MoreHorizontal class="w-3.5 h-3.5 text-muted-foreground" />
+              <MoreHorizontal class="h-3.5 w-3.5 text-muted-foreground" />
             </button>
             <div
               v-if="groupMenuProject === group.project"
-              class="absolute right-0 top-full z-30 mt-1 min-w-[180px] overflow-hidden rounded-lg border bg-card shadow-lg"
+              class="surface-overlay absolute right-0 top-full z-30 mt-1 min-w-[176px] overflow-hidden rounded-xl p-1"
             >
               <button
-                class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+                class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
                 :disabled="incompleteTaskCount(group) === 0"
                 @click.stop="completeGroup(group)"
               >
-                <CheckCircle2 class="w-3.5 h-3.5" />
+                <CheckCircle2 class="h-3.5 w-3.5 text-success" />
                 {{ t('tasks.completeGroup') }}
               </button>
               <button
-                class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+                class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
                 :disabled="taskCountByDone(group, false) + taskCountByDone(group, true) === 0"
                 @click.stop="copyGroupTasksToClipboard(group)"
               >
-                <Copy class="w-3.5 h-3.5" />
+                <Copy class="h-3.5 w-3.5 text-muted-foreground" />
                 {{ t('tasks.copyTasks') }}
               </button>
               <button
-                class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-accent"
+                class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-accent"
                 @click.stop="copyGroup(group.project)"
               >
-                <Copy class="w-3.5 h-3.5" />
+                <Copy class="h-3.5 w-3.5 text-muted-foreground" />
                 {{ t('tasks.copyGroup') }}
               </button>
               <button
                 v-if="group.project !== 'default'"
-                class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-red-400 transition-colors hover:bg-accent"
+                class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-destructive transition-colors hover:bg-destructive/10"
                 @click.stop="deleteGroup(group.project)"
               >
-                <Trash2 class="w-3.5 h-3.5" />
+                <Trash2 class="h-3.5 w-3.5" />
                 {{ t('tasks.deleteGroup') }}
               </button>
             </div>
@@ -1925,32 +1959,31 @@ useAiRefresh(loadBoard)
         <!-- Columns (kanban) -->
         <div
           v-if="isGroupExpanded(group.project)"
-          class="relative flex gap-4 overflow-x-auto pb-2"
+          class="relative flex gap-3.5 overflow-x-auto pb-2"
         >
           <div
             v-for="cwt in group.columns"
             :key="cwt.column.id"
             :data-task-column="cwt.column.id"
-            class="flex-shrink-0 bg-card border rounded-lg flex flex-col min-h-[300px] max-h-[calc(100vh-280px)] transition-colors"
+            class="flex min-h-[260px] max-h-[calc(100vh-250px)] flex-shrink-0 flex-col rounded-xl border border-border/80 bg-muted/45 transition-colors"
             :style="columnStyle(group.columns.length)"
             :class="{
               'opacity-50': (draggedTask && draggedTask.column_id === cwt.column.id) || draggedColumn?.id === cwt.column.id,
-              'ring-2 ring-primary/30': (dropTargetColumnId === cwt.column.id && draggedTask) || dropTargetColumnReorderId === cwt.column.id,
+              'ring-2 ring-primary/35': (dropTargetColumnId === cwt.column.id && draggedTask) || dropTargetColumnReorderId === cwt.column.id,
             }"
           >
             <!-- Column header -->
             <div
-              class="flex items-center gap-2 px-3 py-2 border-b"
+              class="flex items-center gap-2 border-b border-border/70 px-3 py-2"
               :data-column-header="cwt.column.id"
               @pointerdown="onColumnPointerDown($event, cwt.column)"
             >
-              <GripHorizontal class="w-3.5 h-3.5 text-muted-foreground/50 cursor-grab flex-shrink-0" />
-              <!-- Column name (editable) -->
+              <GripHorizontal class="h-3.5 w-3.5 flex-shrink-0 cursor-grab text-muted-foreground/45" />
               <template v-if="editingColumnId === cwt.column.id">
                 <input
                   v-model="editColumnName"
                   :data-col-input="cwt.column.id"
-                  class="flex-1 text-sm font-medium bg-transparent border-b border-primary outline-none px-0.5"
+                  class="flex-1 border-b border-primary bg-transparent px-0.5 text-xs font-semibold outline-none"
                   @pointerdown.stop
                   @dragstart.stop
                   @keydown="onEditColumnKeydown"
@@ -1959,28 +1992,31 @@ useAiRefresh(loadBoard)
               </template>
               <template v-else>
                 <span
-                  class="flex-1 text-sm font-medium cursor-pointer truncate"
+                  class="flex-1 cursor-pointer truncate text-xs font-semibold text-foreground"
                   @dblclick="startEditColumn(cwt.column)"
                 >{{ cwt.column.name }}</span>
               </template>
-              <span class="text-xs text-muted-foreground flex-shrink-0">{{ columnIncompleteTaskCount(cwt) }}</span>
+              <span class="flex-shrink-0 rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-muted-foreground">
+                {{ columnIncompleteTaskCount(cwt) }}
+              </span>
               <div class="relative flex-shrink-0" data-col-menu>
                 <button
-                  class="p-1 rounded transition-colors hover:bg-secondary"
+                  type="button"
+                  class="rounded-md p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
                   @click.stop="toggleColumnMenu(cwt.column.id)"
                 >
-                  <MoreHorizontal class="w-4 h-4 text-muted-foreground" />
+                  <MoreHorizontal class="h-3.5 w-3.5" />
                 </button>
                 <div
                   v-if="columnMenuId === cwt.column.id"
-                  class="absolute right-0 top-full mt-1 bg-card border rounded-lg shadow-lg z-30 min-w-[140px] overflow-hidden"
+                  class="surface-overlay absolute right-0 top-full z-30 mt-1 min-w-[136px] overflow-hidden rounded-xl p-1"
                 >
                   <button
-                    class="w-full text-left px-3 py-2 text-sm hover:bg-accent transition-colors"
+                    class="w-full rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-accent"
                     @click.stop="startEditColumn(cwt.column)"
                   >{{ t('tasks.renameColumn') }}</button>
                   <button
-                    class="w-full text-left px-3 py-2 text-sm hover:bg-accent transition-colors text-red-400"
+                    class="w-full rounded-lg px-2.5 py-1.5 text-left text-xs text-destructive transition-colors hover:bg-destructive/10"
                     @click.stop="deleteColumn(cwt.column)"
                   >{{ t('tasks.deleteColumn') }}</button>
                 </div>
@@ -1989,91 +2025,87 @@ useAiRefresh(loadBoard)
 
             <!-- Task list -->
             <div
-              class="flex-1 overflow-y-auto p-2 space-y-2 min-h-[40px]"
+              class="min-h-[40px] flex-1 space-y-1.5 overflow-y-auto p-2"
               :data-column-task-list="cwt.column.id"
               @dragover="onColumnListDragOver($event, cwt.column.id, cwt.tasks.length)"
               @drop="onColumnListDrop($event, cwt.column.id, cwt.tasks.length)"
             >
               <template v-for="(task, idx) in cwt.tasks" :key="task.id">
-                <!-- Drop indicator line -->
                 <div
                   v-if="dropTargetColumnId === cwt.column.id && dropTargetPosition === idx && draggedTask && draggedTask.id !== task.id"
-                  class="h-1 bg-primary rounded-full mx-1 transition-all"
+                  class="mx-1 h-1 rounded-full bg-primary transition-all"
                 />
-                <!-- Task card -->
+
+                <!-- Elevated Task Card -->
                 <div
-                  class="relative bg-background border rounded-lg p-3 group/card transition-opacity cursor-grab active:cursor-grabbing touch-none"
+                  class="surface-card group/card relative cursor-grab touch-none rounded-lg px-2.5 py-2 transition-all hover:border-primary/35 active:cursor-grabbing"
                   :data-task-card="task.id"
                   :class="{
                     'opacity-40': draggedTask?.id === task.id,
-                    'border-primary bg-primary/10 ring-1 ring-primary/40': selectedTaskIds.has(task.id),
+                    '!border-primary bg-accent/60 ring-1 ring-primary/35': selectedTaskIds.has(task.id),
                   }"
                   @pointerdown="onTaskPointerDown($event, task)"
                   @click.stop="onTaskCardClick($event)"
                 >
-                  <!-- Drag handle + Title row -->
-                  <div class="flex items-start gap-1.5">
-                    <div
-                      class="pt-0.5 flex-shrink-0"
-                      :data-task-drag-handle="task.id"
+                  <div class="flex items-start gap-2">
+                    <!-- Always-accessible completion toggle -->
+                    <button
+                      type="button"
+                      class="mt-0.5 shrink-0 rounded-full text-muted-foreground/50 transition-colors hover:text-primary"
+                      :class="{ '!text-success': task.done }"
+                      :title="task.done ? t('tasks.reopenTask') : t('tasks.completeTask')"
+                      @pointerdown.stop
+                      @click.stop="toggleTaskDone(task)"
                     >
-                      <GripHorizontal class="w-3.5 h-3.5 text-muted-foreground/40 group-hover/card:text-muted-foreground/70" />
-                    </div>
+                      <CheckCircle2 v-if="task.done" class="h-4 w-4" />
+                      <Circle v-else class="h-4 w-4" />
+                    </button>
+
                     <!-- Task title -->
                     <template v-if="editingTaskId === task.id">
                       <input
                         v-model="editTaskTitle"
                         :data-edit-input="task.id"
-                        class="min-w-0 flex-1 pr-12 text-sm bg-transparent border-b border-primary outline-none"
+                        class="min-w-0 flex-1 border-b border-primary bg-transparent pr-6 text-[13px] outline-none"
                         @keydown="onEditTaskKeydown"
                         @blur="saveEditTask"
                       />
                     </template>
                     <template v-else>
                       <p
-                        class="task-title-clamp min-w-0 flex-1 pr-12 text-sm leading-5 cursor-text"
+                        class="task-title-clamp min-w-0 flex-1 cursor-text pr-6 text-[13px] leading-5 text-foreground"
                         :class="{ 'line-through text-muted-foreground': task.done }"
                         :title="task.title"
                         @click.stop="onTaskTitleClick($event, task)"
                       >{{ task.title }}</p>
                     </template>
                   </div>
-                  <span
-                    v-if="selectedTaskIds.has(task.id)"
-                    class="absolute left-2 top-2 flex h-4 w-4 items-center justify-center rounded-full bg-primary text-[10px] text-primary-foreground"
-                  >
-                    <CheckCircle2 class="h-3 w-3" />
-                  </span>
-                  <div v-if="task.scheduled_start_at" class="mt-2 flex items-center gap-2 pl-5 text-xs text-muted-foreground">
-                    <span class="rounded-sm bg-secondary px-1.5 py-0.5 tabular-nums">{{ formatTaskScheduleTime(task) }}</span>
-                    <span v-if="task.repeat_type && task.repeat_type !== 'none'">{{ t('schedule.repeat') }}</span>
+
+                  <div v-if="task.scheduled_start_at" class="mt-1.5 flex items-center gap-1.5 pl-6">
+                    <Badge variant="outline" class="font-mono text-[10px] tabular-nums">
+                      {{ formatTaskScheduleTime(task) }}
+                    </Badge>
+                    <Badge v-if="task.repeat_type && task.repeat_type !== 'none'" variant="accent" class="text-[10px]">
+                      {{ t('schedule.repeat') }}
+                    </Badge>
                   </div>
 
-                  <!-- Complete + delete buttons -->
+                  <!-- Subtle hover delete button -->
                   <button
-                    class="absolute top-2 right-8 opacity-0 group-hover/card:opacity-100 p-1 rounded transition-colors hover:text-primary"
-                    :class="{ 'opacity-100 text-primary': task.done }"
-                    :title="task.done ? t('tasks.reopenTask') : t('tasks.completeTask')"
-                    @pointerdown.stop
-                    @click.stop="toggleTaskDone(task)"
-                  >
-                    <CheckCircle2 v-if="task.done" class="w-3.5 h-3.5" />
-                    <Circle v-else class="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    class="absolute top-2 right-2 opacity-0 group-hover/card:opacity-100 p-1 rounded transition-colors hover:text-red-400"
+                    type="button"
+                    class="absolute right-2 top-2 rounded-md p-1 text-muted-foreground opacity-0 transition-all hover:bg-destructive/10 hover:text-destructive group-hover/card:opacity-100"
+                    :title="t('common.delete')"
                     @pointerdown.stop
                     @click.stop="deleteTask(task)"
                   >
-                    <Trash2 class="w-3.5 h-3.5" />
+                    <Trash2 class="h-3.5 w-3.5" />
                   </button>
                 </div>
               </template>
 
-              <!-- Drop indicator at end of column -->
               <div
                 v-if="dropTargetColumnId === cwt.column.id && dropTargetPosition === cwt.tasks.length && draggedTask"
-                class="h-1 bg-primary rounded-full mx-1 transition-all"
+                class="mx-1 h-1 rounded-full bg-primary transition-all"
               />
               <div
                 class="min-h-6"
@@ -2083,13 +2115,13 @@ useAiRefresh(loadBoard)
               />
             </div>
 
-            <!-- Add task input (show on hover at bottom) -->
-            <div class="border-t px-2 py-2 flex-shrink-0 group/add-area">
+            <!-- Add task footer -->
+            <div class="group/add-area flex-shrink-0 border-t border-border/70 px-2 py-1.5">
               <template v-if="addingColumnId === cwt.column.id">
                 <input
                   v-model="newTaskTitle"
                   :data-col-add-input="cwt.column.id"
-                  class="w-full text-sm bg-transparent border-b border-primary outline-none px-1 py-1"
+                  class="w-full rounded-md border border-primary/50 bg-card px-2 py-1 text-xs outline-none ring-2 ring-primary/15"
                   :placeholder="t('tasks.placeholder')"
                   :disabled="savingNewTask"
                   @keydown="onAddTaskKeydown($event, cwt.column.id)"
@@ -2099,28 +2131,29 @@ useAiRefresh(loadBoard)
               <template v-else>
                 <button
                   v-if="!isSearching"
-                  class="w-full flex items-center gap-1.5 px-1 py-1 text-sm text-muted-foreground/50 hover:text-muted-foreground transition-colors rounded hover:bg-secondary/50"
+                  type="button"
+                  class="flex w-full items-center gap-1.5 rounded-lg px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
                   @click="startAddTaskToColumn(cwt.column.id)"
                 >
-                  <Plus class="w-3.5 h-3.5" />
+                  <Plus class="h-3.5 w-3.5" />
                   <span>{{ t('tasks.addTask') }}</span>
                 </button>
               </template>
             </div>
           </div>
 
-          <!-- New column drop zone (only visible during drag) -->
+          <!-- New column drop zone -->
           <div
             v-if="!isSearching && draggedTask"
             :data-new-column-drop-zone="group.project"
-            class="absolute right-0 top-0 bottom-2 z-20 w-[200px] border-2 border-dashed rounded-lg flex flex-col items-center justify-center transition-colors min-h-[200px] shadow-sm backdrop-blur-sm"
-            :class="dropTargetNewColumn === group.project ? 'border-primary bg-primary/10 scale-[1.02]' : 'border-muted-foreground/30 hover:border-muted-foreground/50'"
+            class="absolute bottom-2 right-0 top-0 z-20 flex min-h-[200px] w-[200px] flex-col items-center justify-center rounded-xl border-2 border-dashed shadow-sm backdrop-blur-sm transition-colors"
+            :class="dropTargetNewColumn === group.project ? 'scale-[1.02] border-primary bg-primary/10' : 'border-muted-foreground/30 hover:border-muted-foreground/50'"
             @dragover="onDropZoneDragOver($event, group.project)"
             @dragleave="dropTargetNewColumn = null"
             @drop="onDropZoneDrop($event, group.project)"
           >
-            <Plus class="w-8 h-8 mb-2 text-muted-foreground/60" />
-            <span class="text-xs text-muted-foreground text-center px-4">
+            <Plus class="mb-2 h-7 w-7 text-muted-foreground/60" />
+            <span class="px-4 text-center text-xs text-muted-foreground">
               {{ t('tasks.dropToCreate') }}
             </span>
           </div>
@@ -2128,74 +2161,56 @@ useAiRefresh(loadBoard)
       </div>
     </div>
 
+    <!-- Bulk selection bar -->
     <Transition
-      enter-active-class="transition-all duration-300 ease-out"
-      enter-from-class="opacity-0 translate-y-5"
-      leave-active-class="transition-all duration-200 ease-in"
-      leave-to-class="opacity-0 translate-y-5"
+      enter-active-class="transition-all duration-200 ease-out"
+      enter-from-class="opacity-0 translate-y-4"
+      leave-active-class="transition-all duration-150 ease-in"
+      leave-to-class="opacity-0 translate-y-4"
     >
       <div
         v-if="selectedTaskCount > 0"
-        class="fixed bottom-6 left-1/2 z-40 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-lg border bg-card px-4 py-3 shadow-lg"
+        class="surface-overlay fixed bottom-6 left-1/2 z-40 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-xl px-3.5 py-2.5"
         @click.stop
       >
-        <span class="mr-2 text-sm text-muted-foreground">{{ selectedCountLabel() }}</span>
-        <button class="inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-sm hover:bg-secondary" type="button" @click="bulkSetTasksDone(true)">
-          <CheckCircle2 class="h-4 w-4" />
+        <span class="mr-1 text-xs font-medium text-muted-foreground">{{ selectedCountLabel() }}</span>
+        <button class="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border px-2.5 text-xs hover:bg-secondary" type="button" @click="bulkSetTasksDone(true)">
+          <CheckCircle2 class="h-3.5 w-3.5 text-success" />
           {{ t('tasks.bulkComplete') }}
         </button>
-        <button class="inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-sm hover:bg-secondary" type="button" @click="bulkSetTasksDone(false)">
-          <Circle class="h-4 w-4" />
+        <button class="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border px-2.5 text-xs hover:bg-secondary" type="button" @click="bulkSetTasksDone(false)">
+          <Circle class="h-3.5 w-3.5" />
           {{ t('tasks.bulkReopen') }}
         </button>
-        <select v-model="bulkMoveTargetColumnId" class="h-8 min-w-44 rounded-md border bg-background px-2 text-sm">
+        <select v-model="bulkMoveTargetColumnId" class="h-7 min-w-40 rounded-lg border border-border bg-background px-2 text-xs">
           <option value="">{{ t('tasks.bulkMovePlaceholder') }}</option>
           <option v-for="column in bulkMoveColumnOptions" :key="column.id" :value="column.id">
             {{ column.label }}
           </option>
         </select>
-        <button class="inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-sm hover:bg-secondary disabled:opacity-50" type="button" :disabled="!bulkMoveTargetColumnId" @click="bulkMoveSelectedTasks">
+        <button class="inline-flex h-7 items-center gap-1 rounded-lg bg-primary px-2.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-45" type="button" :disabled="!bulkMoveTargetColumnId" @click="bulkMoveSelectedTasks">
           {{ t('tasks.bulkMove') }}
         </button>
-        <button class="inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-sm text-red-400 hover:bg-destructive/10" type="button" @click="bulkDeleteSelectedTasks">
-          <Trash2 class="h-4 w-4" />
+        <button class="inline-flex h-7 items-center gap-1 rounded-lg border border-destructive/30 px-2.5 text-xs text-destructive hover:bg-destructive/10" type="button" @click="bulkDeleteSelectedTasks">
+          <Trash2 class="h-3.5 w-3.5" />
           {{ t('tasks.bulkDelete') }}
         </button>
-        <button class="inline-flex h-8 w-8 items-center justify-center rounded-md border text-muted-foreground hover:bg-secondary" type="button" :title="t('tasks.clearSelection')" @click="clearTaskSelection">
-          <X class="h-4 w-4" />
+        <button class="inline-flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-secondary hover:text-foreground" type="button" :title="t('tasks.clearSelection')" @click="clearTaskSelection">
+          <X class="h-3.5 w-3.5" />
         </button>
       </div>
     </Transition>
 
+    <!-- Jump to Today pill -->
     <button
       v-if="!isSearching"
-      class="fixed bottom-6 right-6 z-30 inline-flex h-11 items-center gap-2 rounded-full border bg-card px-4 text-sm font-medium shadow-lg transition-colors hover:bg-secondary"
+      class="surface-overlay fixed bottom-6 right-6 z-30 inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-xs font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-accent hover:text-accent-foreground"
       type="button"
       :title="t('tasks.today')"
       @click="scrollToTodayGroup"
     >
-      <CalendarDays class="h-4 w-4" />
+      <CalendarDays class="h-3.5 w-3.5 text-primary" />
       {{ t('tasks.today') }}
     </button>
-
-    <!-- Toast -->
-    <Transition
-      enter-active-class="transition-all duration-300 ease-out"
-      enter-from-class="opacity-0 translate-y-5"
-      leave-active-class="transition-all duration-200 ease-in"
-      leave-to-class="opacity-0 translate-y-5"
-    >
-      <div
-        v-if="toastVisible"
-        class="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 bg-card border rounded-lg shadow-lg px-4 py-3"
-      >
-        <span class="text-sm">{{ toastMessage }}</span>
-        <button
-          v-if="toastUndoAction"
-          class="text-sm font-medium text-primary hover:text-primary/80 transition-colors"
-          @click="doUndo"
-        >{{ t('tasks.undo') }}</button>
-      </div>
-    </Transition>
   </div>
 </template>

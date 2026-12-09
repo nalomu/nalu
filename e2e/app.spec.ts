@@ -25,6 +25,7 @@ const tauriMock = `
     },
     transformCallback: (cb) => cb,
   };
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI__ = {
     event: { listen: async () => () => {}, emit: async () => {} },
     window: { getCurrentWindow: () => ({ hide: async () => {}, show: async () => {}, isVisible: async () => true }) },
@@ -130,6 +131,20 @@ test.describe("Nalu App E2E", () => {
     await navBtn(page, "设置").click();
     await page.waitForTimeout(300);
     await expect(page.locator("main h1").first()).toBeAttached();
+  });
+
+  test("desktop navigation renders after leaving settings and notes", async ({ page }) => {
+    await page.goto("/#/settings");
+    const main = page.getByRole("main");
+
+    await expect(main.getByRole("heading", { name: "设置", exact: true })).toBeVisible();
+    await navBtn(page, "仪表盘").click();
+    await expect(main.getByRole("heading", { name: "仪表盘", exact: true })).toBeVisible();
+
+    await navBtn(page, "笔记").click();
+    await expect(main.getByText("移动笔记", { exact: true })).toBeVisible();
+    await navBtn(page, "设置").click();
+    await expect(main.getByRole("heading", { name: "设置", exact: true })).toBeVisible();
   });
 
   test("narrow desktop window keeps desktop platform features", async ({ page }) => {

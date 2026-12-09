@@ -99,8 +99,11 @@ export interface CommandItem {
   id: string;
   name: string;
   description: string;
+  category?: string;
+  keywords?: string[];
+  shortcut?: string;
   icon?: string;
-  action: () => void;
+  action: () => void | Promise<void>;
 }
 
 export interface MysqlUser {

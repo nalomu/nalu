@@ -343,11 +343,12 @@ fn paste_to_active_app(app: tauri::AppHandle) -> Result<(), String> {
     // recognizable error code so the UI can prompt the user instead of
     // appearing to do nothing.
     if !check_accessibility_permission() {
+        // Keep the clipboard popup visible so the user immediately sees the
+        // permission warning on the very first failed paste attempt.
         if let Some(popup) = app.get_webview_window("clipboard-popup") {
-            let _ = popup.hide();
+            let _ = popup.show();
+            let _ = popup.set_focus();
         }
-        restore_main_window_after_popup(&app);
-        activate_previous_app_native();
         return Err("ACCESSIBILITY_PERMISSION_DENIED".to_string());
     }
 
@@ -467,20 +468,29 @@ fn check_accessibility_permission() -> bool {
     true
 }
 
-/// Open System Settings directly at the Accessibility privacy pane.
+/// Open System Settings directly at the Accessibility privacy pane alongside the floating drag guide.
 #[cfg(target_os = "macos")]
 #[tauri::command]
-fn open_accessibility_settings() -> Result<(), String> {
+fn open_accessibility_settings(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(popup) = app.get_webview_window("clipboard-popup") {
+        let _ = popup.hide();
+    }
+    restore_main_window_after_popup(&app);
     std::process::Command::new("open")
         .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("failed to open settings: {e}"))
+        .map_err(|e| format!("failed to open settings: {e}"))?;
+    let _ = commands::clipboard_monitor::open_disk_access_guide_window(
+        app,
+        Some("accessibility".to_string()),
+    );
+    Ok(())
 }
 
 #[cfg(not(target_os = "macos"))]
 #[tauri::command]
-fn open_accessibility_settings() -> Result<(), String> {
+fn open_accessibility_settings(_app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
@@ -932,6 +942,12 @@ pub fn run() {
             commands::clipboard_monitor::set_clipboard_monitoring,
             commands::clipboard_monitor::check_full_disk_access,
             commands::clipboard_monitor::open_full_disk_access_settings,
+            commands::clipboard_monitor::open_disk_access_guide_window,
+            commands::clipboard_monitor::close_disk_access_guide_window,
+            commands::clipboard_monitor::get_app_bundle_info,
+            commands::clipboard_monitor::reveal_app_in_finder,
+            commands::clipboard_monitor::start_app_file_drag,
+            commands::clipboard_monitor::relaunch_app,
             toggle_clipboard_popup,
             register_clipboard_shortcut,
             unregister_clipboard_shortcut,

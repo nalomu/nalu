@@ -44,16 +44,86 @@ jobs:
         with:
           workspaces: src-tauri
 
+      - name: Prepare macOS code signing certificate
+        id: macos-signing
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+            echo "Importing persistent macOS signing certificate..."
+            KEYCHAIN_PATH="$RUNNER_TEMP/nalu-signing.keychain-db"
+            KEYCHAIN_PASSWORD="$(openssl rand -hex 16)"
+            CERT_P12="$RUNNER_TEMP/nalu-cert.p12"
+            CERT_PEM="$RUNNER_TEMP/nalu-cert.pem"
+            CERT_CER="$RUNNER_TEMP/nalu-cert.cer"
+
+            echo "$APPLE_CERTIFICATE" | base64 --decode > "$CERT_P12"
+
+            security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+            security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+            security default-keychain -s "$KEYCHAIN_PATH"
+
+            security import "$CERT_P12" \
+              -P "$APPLE_CERTIFICATE_PASSWORD" \
+              -A -t cert -f pkcs12 \
+              -k "$KEYCHAIN_PATH"
+
+            security set-key-partition-list \
+              -S apple-tool:,apple:,codesign: \
+              -s -k "$KEYCHAIN_PASSWORD" \
+              "$KEYCHAIN_PATH"
+
+            # If the imported certificate is self-signed (subject == issuer),
+            # trust it in the CI runner's System keychain so codesign succeeds
+            # without CSSMERR_TP_NOT_TRUSTED. Apple-issued Developer ID certs
+            # are already trusted via Apple's root CA.
+            openssl pkcs12 -in "$CERT_P12" -passin "pass:$APPLE_CERTIFICATE_PASSWORD" -clcerts -nokeys -out "$CERT_PEM" 2>/dev/null || true
+            if [ -s "$CERT_PEM" ]; then
+              SUBJECT="$(openssl x509 -in "$CERT_PEM" -noout -subject | sed 's/^subject=//')"
+              ISSUER="$(openssl x509 -in "$CERT_PEM" -noout -issuer | sed 's/^issuer=//')"
+              if [ "$SUBJECT" = "$ISSUER" ]; then
+                echo "Detected self-signed certificate; trusting root in CI runner keychain..."
+                openssl x509 -in "$CERT_PEM" -outform der -out "$CERT_CER"
+                sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$CERT_CER"
+              fi
+            fi
+
+            security find-identity -v -p codesigning "$KEYCHAIN_PATH"
+            echo "SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY" >> "$GITHUB_ENV"
+            rm -f "$CERT_P12" "$CERT_PEM" "$CERT_CER"
+          else
+            echo "APPLE_CERTIFICATE secret not configured; falling back to ad-hoc signing (-)."
+            echo "SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
+          fi
+
       - name: Build and release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APPLE_SIGNING_IDENTITY: "-"
+          APPLE_SIGNING_IDENTITY: ${{ env.SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: Nalu ${{ github.ref_name }}
           releaseDraft: true
           args: --target ${{ matrix.target }}
+
+      - name: Verify macOS code signature
+        if: runner.os == 'macOS'
+        run: |
+          APP_PATH="src-tauri/target/${{ matrix.target }}/release/bundle/macos/Nalu.app"
+          if [ -d "$APP_PATH" ]; then
+            echo "=== codesign -dv ==="
+            codesign -dv --verbose=2 "$APP_PATH"
+            echo "=== codesign -dr - ==="
+            codesign -dr - "$APP_PATH"
+          fi
 
   build-server:
     strategy:
