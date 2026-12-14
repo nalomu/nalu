@@ -108,7 +108,7 @@ describe("notifications", () => {
     expect(invoke).toHaveBeenCalledWith("pomodoro_start");
   });
 
-  it("pomodoro-break-end triggers notification + sound + alert", () => {
+  it("pomodoro-break-end triggers notification + focus-enter sound + alert", () => {
     vi.mocked(sendNotification).mockClear();
     vi.mocked(playAlertChime).mockClear();
     vi.mocked(showAlert).mockClear();
@@ -118,10 +118,40 @@ describe("notifications", () => {
     expect(sendNotification).toHaveBeenCalledWith(
       expect.objectContaining({ title: "番茄钟" })
     );
-    expect(playAlertChime).toHaveBeenCalled();
+    expect(playAlertChime).toHaveBeenCalledWith({ type: "preset", id: "gentle-bell" }, 0.65);
     expect(showAlert).toHaveBeenCalledWith(
       expect.objectContaining({ body: expect.stringContaining("休息") })
     );
+  });
+
+  it("pomodoro-periodic-reminder replays matching sound for waiting phase", () => {
+    vi.mocked(playAlertChime).mockClear();
+    vi.mocked(sendNotification).mockClear();
+
+    eventHandlers["pomodoro-periodic-reminder"]?.forEach((h) => h({ payload: "work-end" }));
+    expect(playAlertChime).toHaveBeenCalledWith({ type: "preset", id: "soft-rise" }, 0.65);
+
+    vi.mocked(playAlertChime).mockClear();
+    eventHandlers["pomodoro-periodic-reminder"]?.forEach((h) => h({ payload: "break-end" }));
+    expect(playAlertChime).toHaveBeenCalledWith({ type: "preset", id: "gentle-bell" }, 0.65);
+  });
+
+  it("pomodoro-auto-work-started dismisses pending pomodoro alert without double-ringing", () => {
+    vi.mocked(dismissAlert).mockClear();
+    vi.mocked(playAlertChime).mockClear();
+
+    eventHandlers["pomodoro-break-end"]?.forEach((h) => h({ payload: 42 }));
+    vi.mocked(playAlertChime).mockClear();
+
+    eventHandlers["pomodoro-auto-work-started"]?.forEach((h) => h({ payload: 42 }));
+    expect(dismissAlert).toHaveBeenCalled();
+    expect(playAlertChime).not.toHaveBeenCalled();
+  });
+
+  it("pomodoro-play-focus-cue plays focus-enter sound in main webview", () => {
+    vi.mocked(playAlertChime).mockClear();
+    eventHandlers["pomodoro-play-focus-cue"]?.forEach((h) => h({ payload: undefined }));
+    expect(playAlertChime).toHaveBeenCalledWith({ type: "preset", id: "gentle-bell" }, 0.65);
   });
 
   it("alarm-triggered fires alarm with looping sound + snooze", () => {

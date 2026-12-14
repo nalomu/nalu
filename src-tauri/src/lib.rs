@@ -2,13 +2,13 @@ mod commands;
 mod db;
 mod sync;
 
-#[cfg(desktop)]
+#[cfg(all(desktop, not(target_os = "windows")))]
 use std::sync::Mutex;
 #[cfg(target_os = "macos")]
 use std::time::Instant;
 use tauri::Emitter;
 use tauri::Manager;
-#[cfg(desktop)]
+#[cfg(all(desktop, not(target_os = "windows")))]
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
 #[cfg(target_os = "macos")]
@@ -24,7 +24,7 @@ use tauri_nspanel::{WebviewWindowExt as PanelExt, panel};
 static PREVIOUS_APP_ID: Mutex<Option<String>> = Mutex::new(None);
 
 /// Tracks the currently registered clipboard shortcut string.
-#[cfg(desktop)]
+#[cfg(all(desktop, not(target_os = "windows")))]
 static CURRENT_SHORTCUT: Mutex<Option<String>> = Mutex::new(None);
 
 /// Marks that the next macOS app reactivation came from showing the clipboard popup.
@@ -45,6 +45,30 @@ fn runtime_platform() -> &'static str {
     #[cfg(all(desktop, not(target_os = "ios")))]
     {
         "desktop"
+    }
+}
+
+#[tauri::command]
+fn runtime_os() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "macos"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "windows"
+    }
+    #[cfg(target_os = "linux")]
+    {
+        "linux"
+    }
+    #[cfg(target_os = "ios")]
+    {
+        "ios"
+    }
+    #[cfg(target_os = "android")]
+    {
+        "android"
     }
 }
 
@@ -497,14 +521,14 @@ fn open_accessibility_settings(_app: tauri::AppHandle) -> Result<(), String> {
 /// Register the clipboard popup shortcut. Called by frontend on startup/settings change.
 #[tauri::command]
 fn register_clipboard_shortcut(app: tauri::AppHandle, shortcut: String) -> Result<(), String> {
-    #[cfg(not(desktop))]
+    #[cfg(any(not(desktop), target_os = "windows"))]
     {
         let _ = app;
         let _ = shortcut;
-        return Err("global shortcut is only supported on desktop".to_string());
+        return Ok(());
     }
 
-    #[cfg(desktop)]
+    #[cfg(all(desktop, not(target_os = "windows")))]
     {
         // Unregister previous shortcut if any
         if let Some(old) = CURRENT_SHORTCUT.lock().ok().and_then(|g| g.clone())
@@ -527,6 +551,7 @@ fn register_clipboard_shortcut(app: tauri::AppHandle, shortcut: String) -> Resul
             "cmdorctrl+w",
             "cmdorctrl+h",
             "cmdorctrl+m",
+            "alt+f4",
             "meta+q",
             "meta+w",
             "meta+h",
@@ -561,13 +586,13 @@ fn register_clipboard_shortcut(app: tauri::AppHandle, shortcut: String) -> Resul
 /// Unregister the clipboard popup shortcut.
 #[tauri::command]
 fn unregister_clipboard_shortcut(app: tauri::AppHandle) -> Result<(), String> {
-    #[cfg(not(desktop))]
+    #[cfg(any(not(desktop), target_os = "windows"))]
     {
         let _ = app;
         return Ok(());
     }
 
-    #[cfg(desktop)]
+    #[cfg(all(desktop, not(target_os = "windows")))]
     {
         if let Some(old) = CURRENT_SHORTCUT.lock().ok().and_then(|g| g.clone()) {
             if let Ok(parsed) = parse_shortcut(&old) {
@@ -585,6 +610,7 @@ fn unregister_clipboard_shortcut(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[cfg(desktop)]
+#[allow(dead_code)]
 fn parse_shortcut(s: &str) -> Result<tauri_plugin_global_shortcut::Shortcut, String> {
     use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 
@@ -594,7 +620,17 @@ fn parse_shortcut(s: &str) -> Result<tauri_plugin_global_shortcut::Shortcut, Str
 
     for part in &parts {
         match part.to_lowercase().as_str() {
-            "cmd" | "command" | "super" | "meta" | "cmdorctrl" => mods |= Modifiers::META,
+            "cmd" | "command" | "super" | "meta" => mods |= Modifiers::META,
+            "cmdorctrl" => {
+                #[cfg(target_os = "macos")]
+                {
+                    mods |= Modifiers::META;
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    mods |= Modifiers::CONTROL;
+                }
+            }
             "ctrl" | "control" => mods |= Modifiers::CONTROL,
             "shift" => mods |= Modifiers::SHIFT,
             "alt" | "option" => mods |= Modifiers::ALT,
@@ -735,7 +771,7 @@ fn toggle_popup_impl(app: &tauri::AppHandle) {
             }
         }
     }
-    #[cfg(all(desktop, not(target_os = "macos")))]
+    #[cfg(all(desktop, not(target_os = "macos"), not(target_os = "windows")))]
     {
         if let Some(window) = app.get_webview_window("clipboard-popup") {
             let visible = window.is_visible().unwrap_or(false);
@@ -748,7 +784,7 @@ fn toggle_popup_impl(app: &tauri::AppHandle) {
             }
         }
     }
-    #[cfg(not(desktop))]
+    #[cfg(any(not(desktop), target_os = "windows"))]
     {
         let _ = app;
     }
@@ -789,20 +825,29 @@ fn update_tray_menu(
                 .unwrap_or_else(|| fallback.to_string())
         };
 
-        let menu = tauri::menu::MenuBuilder::new(&app)
+        let mut menu_builder = tauri::menu::MenuBuilder::new(&app)
             .text("show_main", label("open", "Open Nalu"))
             .separator()
             .text("nav_dashboard", label("dashboard", "Dashboard"))
             .text("nav_tasks", label("tasks", "Tasks"))
-            .text("nav_notes", label("notes", "Notes"))
-            .text("nav_clipboard", label("clipboard", "Clipboard"))
+            .text("nav_notes", label("notes", "Notes"));
+        #[cfg(not(target_os = "windows"))]
+        {
+            menu_builder = menu_builder.text("nav_clipboard", label("clipboard", "Clipboard"));
+        }
+        menu_builder = menu_builder
             .text("nav_pomodoro", label("pomodoro", "Pomodoro"))
             .text("nav_schedule", label("schedule", "Schedule"))
             .text("nav_alarm", label("alarm", "Alarm"))
             .text("nav_ai", label("ai", "AI Assistant"))
             .text("nav_mysql", label("mysql", "MySQL"))
-            .separator()
-            .text("toggle_popup", label("clipboardPopup", "Clipboard Popup"))
+            .separator();
+        #[cfg(not(target_os = "windows"))]
+        {
+            menu_builder =
+                menu_builder.text("toggle_popup", label("clipboardPopup", "Clipboard Popup"));
+        }
+        let menu = menu_builder
             .text("nav_settings", label("settings", "Settings"))
             .separator()
             .text("quit_app", label("quit", "Quit"))
@@ -859,17 +904,17 @@ pub fn run() {
 
     #[cfg(target_os = "macos")]
     {
+        builder = builder.plugin(tauri_nspanel::init());
+    }
+
+    #[cfg(desktop)]
+    {
         builder = builder
             .plugin(tauri_plugin_autostart::init(
                 tauri_plugin_autostart::MacosLauncher::LaunchAgent,
                 Some(vec![]),
             ))
-            .plugin(tauri_nspanel::init());
-    }
-
-    #[cfg(desktop)]
-    {
-        builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
+            .plugin(tauri_plugin_global_shortcut::Builder::new().build());
     }
 
     builder
@@ -919,10 +964,16 @@ pub fn run() {
             commands::notes::update_note,
             commands::notes::delete_note,
             commands::pomodoro::pomodoro_get_state,
+            commands::pomodoro::pomodoro_get_config,
+            commands::pomodoro::pomodoro_set_config,
             commands::pomodoro::pomodoro_start,
             commands::pomodoro::pomodoro_pause,
             commands::pomodoro::pomodoro_reset,
             commands::pomodoro::pomodoro_skip,
+            commands::pomodoro::pomodoro_snooze,
+            commands::pomodoro::pomodoro_dismiss_transition,
+            commands::pomodoro::pomodoro_show_overlay,
+            commands::pomodoro::pomodoro_hide_overlay,
             commands::pomodoro::pomodoro_set_duration,
             commands::pomodoro::pomodoro_reset_rounds,
             commands::schedule::get_schedules,
@@ -987,6 +1038,7 @@ pub fn run() {
             commands::sync::sync_get_config,
             commands::sync::sync_disconnect,
             runtime_platform,
+            runtime_os,
             get_system_theme,
             update_tray_menu,
         ])
@@ -1059,29 +1111,42 @@ pub fn run() {
             // --- Tray icon: click to show main window ---
             #[cfg(desktop)]
             {
-                let tray_menu = tauri::menu::MenuBuilder::new(app)
+                let mut tray_menu_builder = tauri::menu::MenuBuilder::new(app)
                     .text("show_main", "Open Nalu")
                     .separator()
                     .text("nav_dashboard", "Dashboard")
                     .text("nav_tasks", "Tasks")
-                    .text("nav_notes", "Notes")
-                    .text("nav_clipboard", "Clipboard")
+                    .text("nav_notes", "Notes");
+                #[cfg(not(target_os = "windows"))]
+                {
+                    tray_menu_builder = tray_menu_builder.text("nav_clipboard", "Clipboard");
+                }
+                tray_menu_builder = tray_menu_builder
                     .text("nav_pomodoro", "Pomodoro")
                     .text("nav_schedule", "Schedule")
                     .text("nav_alarm", "Alarm")
                     .text("nav_ai", "AI Assistant")
                     .text("nav_mysql", "MySQL")
-                    .separator()
-                    .text("toggle_popup", "Clipboard Popup")
+                    .separator();
+                #[cfg(not(target_os = "windows"))]
+                {
+                    tray_menu_builder = tray_menu_builder.text("toggle_popup", "Clipboard Popup");
+                }
+                let tray_menu = tray_menu_builder
                     .text("nav_settings", "Settings")
                     .separator()
                     .text("quit_app", "Quit")
                     .build()?;
 
+                #[cfg(target_os = "macos")]
                 let tray_icon = tauri::include_image!("icons/tray-icon.png");
+                #[cfg(not(target_os = "macos"))]
+                let tray_icon = tauri::include_image!("icons/32x32.png");
+
                 let _tray = tauri::tray::TrayIconBuilder::with_id("main-tray")
                     .icon(tray_icon)
-                    .icon_as_template(true)
+                    .icon_as_template(cfg!(target_os = "macos"))
+                    .tooltip("Nalu")
                     .menu(&tray_menu)
                     .on_menu_event(move |app, event| match event.id().as_ref() {
                         "show_main" => show_main_window(app),
@@ -1103,8 +1168,14 @@ pub fn run() {
                         _ => {}
                     })
                     .on_tray_icon_event(|tray, event| {
-                        // Single click or left-click on tray icon → show main window
-                        if let tauri::tray::TrayIconEvent::Click { .. } = event {
+                        // Left-click release on tray icon → show main window
+                        // (avoids triggering on Windows right-click context menu or double-firing Down+Up)
+                        if let tauri::tray::TrayIconEvent::Click {
+                            button: tauri::tray::MouseButton::Left,
+                            button_state: tauri::tray::MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
                             let app = tray.app_handle();
                             show_main_window(app);
                         }
@@ -1148,4 +1219,22 @@ pub fn run() {
                 show_main_window(app);
             }
         });
+}
+
+#[cfg(all(test, desktop))]
+mod shortcut_tests {
+    use super::parse_shortcut;
+    use tauri_plugin_global_shortcut::{Code, Modifiers};
+
+    #[test]
+    fn cmd_or_ctrl_resolves_to_platform_modifier() {
+        let parsed = parse_shortcut("CmdOrCtrl+Shift+V").expect("shortcut should parse");
+        #[cfg(target_os = "macos")]
+        let expected = Modifiers::SUPER | Modifiers::SHIFT;
+        #[cfg(not(target_os = "macos"))]
+        let expected = Modifiers::CONTROL | Modifiers::SHIFT;
+
+        assert_eq!(parsed.mods, expected);
+        assert_eq!(parsed.key, Code::KeyV);
+    }
 }

@@ -30,6 +30,11 @@ const routes = [
     name: "disk-access-guide",
     component: () => import("$lib/components/DiskAccessGuidePopup.vue"),
   },
+  {
+    path: "/pomodoro-overlay",
+    name: "pomodoro-overlay",
+    component: () => import("$lib/components/PomodoroOverlay.vue"),
+  },
 ];
 
 const router = createRouter({
@@ -54,16 +59,43 @@ async function getRuntimePlatform(): Promise<RuntimePlatform> {
   return "desktop";
 }
 
-// Mobile route guard: redirect disabled features only on mobile runtime platforms.
+async function getRuntimeOs(): Promise<string> {
+  try {
+    const os = await invoke<string>("runtime_os");
+    if (typeof os === "string" && os) return os;
+  } catch {
+    if (typeof window !== "undefined") {
+      if (window.__NALU_RUNTIME_OS__) return window.__NALU_RUNTIME_OS__;
+      if (/Win/i.test(window.navigator.platform || "") || /Windows/i.test(window.navigator.userAgent || "")) {
+        return "windows";
+      }
+    }
+  }
+  return "macos";
+}
+
+// Route guard: redirect disabled features on mobile or Windows (clipboard disabled on Windows).
 router.beforeEach(async (to) => {
-  if (to.name === "clipboard-popup" || to.name === "disk-access-guide") return;
+  if (
+    to.name === "clipboard-popup" ||
+    to.name === "disk-access-guide" ||
+    to.name === "pomodoro-overlay"
+  ) return;
 
   const platform = await getRuntimePlatform();
-  if (platform !== "android" && platform !== "ios") return;
-
   const name = to.name as string;
-  if (name && !MOBILE_ROUTES.includes(name)) {
-    return { name: "dashboard" };
+  if (platform === "android" || platform === "ios") {
+    if (name && !MOBILE_ROUTES.includes(name)) {
+      return { name: "dashboard" };
+    }
+    return;
+  }
+
+  if (name === "clipboard") {
+    const os = await getRuntimeOs();
+    if (os === "windows") {
+      return { name: "dashboard" };
+    }
   }
 });
 

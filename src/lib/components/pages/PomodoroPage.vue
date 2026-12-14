@@ -1,21 +1,36 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { storeToRefs } from "pinia";
-import { Eraser, Minus, Pause, Play, Plus, RotateCcw, SkipForward, Timer } from "lucide-vue-next";
+import {
+  Coffee,
+  Eraser,
+  Maximize2,
+  Minus,
+  Pause,
+  Play,
+  Plus,
+  RotateCcw,
+  SkipForward,
+  Timer,
+} from "lucide-vue-next";
 import { useI18n } from "$lib/i18n";
 import PageHeader from "$lib/components/ui/PageHeader.vue";
 import Badge from "$lib/components/ui/Badge.vue";
+import Switch from "$lib/components/ui/Switch.vue";
 import { useMobile } from "$lib/composables/useMobile";
 import { usePomodoroStore } from "$lib/stores/pomodoroStore";
+import type { PomodoroFlowConfig } from "$lib/types";
 
 const { t, locale } = useI18n();
-const { isMobilePlatform } = useMobile();
+const { isMobilePlatform, isDesktopPlatform } = useMobile();
 const pomodoroStore = usePomodoroStore();
 const {
   state: timerState,
+  flowConfig,
   workMinutes,
   breakMinutes,
   formattedTime,
+  formattedWaitingTime,
   progress,
   progressPercent,
 } = storeToRefs(pomodoroStore);
@@ -26,6 +41,10 @@ const presets = computed(() => [
   { work: 50, break: 10, tag: locale.value === "zh" ? "深度" : "Deep" },
   { work: 90, break: 15, tag: locale.value === "zh" ? "心流" : "Flow" },
 ]);
+
+const autoStartDelayOptions = [5, 10, 15, 30];
+const reminderIntervalOptions = [30, 60, 120];
+const longBreakOptions = [10, 15, 20];
 
 const tickMarks = Array.from({ length: 60 }, (_, index) => {
   const angle = (index * 6 - 90) * (Math.PI / 180);
@@ -45,14 +64,28 @@ const tickMarks = Array.from({ length: 60 }, (_, index) => {
 const ringRadius = 47;
 const ringCircumference = 2 * Math.PI * ringRadius;
 
-const phaseLabel = computed(() => (timerState.value.is_break ? t("pomodoro.break") : t("pomodoro.focus")));
+const phaseLabel = computed(() => {
+  if (timerState.value.is_break) {
+    return timerState.value.is_long_break ? t("pomodoro.longBreak") : t("pomodoro.break");
+  }
+  return t("pomodoro.focus");
+});
 const phaseDescription = computed(() =>
   timerState.value.is_break ? t("pomodoro.breakDesc") : t("pomodoro.focusDesc"),
 );
-const statusLabel = computed(() => (timerState.value.is_running ? t("pomodoro.running") : t("pomodoro.paused")));
-const totalMinutes = computed(() =>
-  Math.round((timerState.value.is_break ? timerState.value.break_duration : timerState.value.work_duration) / 60),
-);
+const statusLabel = computed(() => {
+  if (timerState.value.pending_transition === "work-end") return t("pomodoro.waitingForBreak");
+  if (timerState.value.pending_transition === "break-end") return t("pomodoro.waitingForFocus");
+  return timerState.value.is_running ? t("pomodoro.running") : t("pomodoro.paused");
+});
+const totalMinutes = computed(() => {
+  const sec = timerState.value.is_break
+    ? timerState.value.is_long_break
+      ? flowConfig.value.long_break_duration
+      : timerState.value.break_duration
+    : timerState.value.work_duration;
+  return Math.round(sec / 60);
+});
 const activeCycleDots = computed(() => {
   const count = timerState.value.completed_count;
   if (count <= 0) return 0;
@@ -102,6 +135,10 @@ async function applyPreset(work: number, breakValue: number) {
   await applyDuration();
 }
 
+function patchFlowConfig<K extends keyof PomodoroFlowConfig>(key: K, value: PomodoroFlowConfig[K]) {
+  void pomodoroStore.updateFlowConfig({ [key]: value });
+}
+
 function handleKeydown(event: KeyboardEvent) {
   if (event.code !== "Space") return;
   const target = event.target as HTMLElement | null;
@@ -138,6 +175,15 @@ onBeforeUnmount(() => {
         </span>
       </template>
       <template #actions>
+        <button
+          v-if="isDesktopPlatform"
+          type="button"
+          class="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/35 hover:bg-secondary hover:text-foreground"
+          @click="pomodoroStore.showOverlay()"
+        >
+          <Maximize2 class="h-3.5 w-3.5" />
+          <span>{{ timerState.is_break || timerState.pending_transition ? t("pomodoro.openOverlay") : t("pomodoro.previewOverlay") }}</span>
+        </button>
         <Badge :variant="timerState.is_break ? 'success' : 'accent'">
           <span
             class="h-1.5 w-1.5 rounded-full"
@@ -152,8 +198,8 @@ onBeforeUnmount(() => {
       </template>
     </PageHeader>
 
-    <section class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_280px]">
-      <!-- Main Focus Studio Card (Centered atmospheric layout — zero cramping at any desktop width) -->
+    <section class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_300px]">
+      <!-- Main Focus Studio Card -->
       <div class="surface-card relative overflow-hidden rounded-2xl p-6 sm:p-8">
         <!-- Subtle ambient radial glow -->
         <div
@@ -164,6 +210,84 @@ onBeforeUnmount(() => {
             timerState.is_running ? 'scale-110 opacity-100' : 'scale-95 opacity-60',
           ]"
         />
+
+        <!-- Inline Pending Transition Banner (mirrors fullscreen overlay for quick control) -->
+        <div
+          v-if="timerState.pending_transition === 'work-end'"
+          class="relative mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-success/35 bg-success/10 px-4 py-3"
+        >
+          <div class="min-w-0">
+            <div class="flex items-center gap-2 text-xs font-semibold text-success">
+              <Coffee class="h-3.5 w-3.5" />
+              <span>{{ t("pomodoro.workEndBadge") }}</span>
+              <span v-if="(timerState.waiting_seconds ?? 0) >= 5" class="font-mono text-[11px] opacity-80">
+                · {{ t("pomodoro.waitingElapsed") }} {{ formattedWaitingTime }}
+              </span>
+            </div>
+            <p class="mt-0.5 text-xs text-muted-foreground">{{ t("pomodoro.workDone") }}</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              class="rounded-lg bg-success px-3 py-1.5 text-xs font-medium text-white shadow-xs transition-opacity hover:opacity-90"
+              @click="pomodoroStore.start()"
+            >
+              {{ t("pomodoro.startBreak") }}
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-border bg-background/80 px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-secondary"
+              @click="pomodoroStore.snooze(5)"
+            >
+              {{ t("pomodoro.snoozeFocus5") }}
+            </button>
+            <button
+              type="button"
+              class="rounded-lg px-2 py-1.5 text-xs text-muted-foreground hover:text-foreground"
+              @click="pomodoroStore.skip()"
+            >
+              {{ t("pomodoro.skipBreak") }}
+            </button>
+          </div>
+        </div>
+
+        <div
+          v-else-if="timerState.pending_transition === 'break-end'"
+          class="relative mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/35 bg-accent/80 px-4 py-3"
+        >
+          <div class="min-w-0">
+            <div class="text-xs font-semibold text-primary">
+              {{ t("pomodoro.breakEndBadge") }}
+              <span v-if="timerState.auto_start_countdown != null" class="ml-1 font-mono">
+                · {{ t("pomodoro.autoStartFocusShort").replace("{seconds}", String(timerState.auto_start_countdown)) }}
+              </span>
+            </div>
+            <p class="mt-0.5 text-xs text-muted-foreground">{{ t("pomodoro.breakDone") }}</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              class="rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground shadow-xs hover:bg-primary/90"
+              @click="pomodoroStore.start({ playCue: false })"
+            >
+              {{ t("pomodoro.startFocusNow") }}
+            </button>
+            <button
+              type="button"
+              class="rounded-lg border border-border bg-background/80 px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-secondary"
+              @click="pomodoroStore.snooze(5)"
+            >
+              {{ t("pomodoro.snoozeBreak5") }}
+            </button>
+            <button
+              type="button"
+              class="rounded-lg px-2 py-1.5 text-xs text-muted-foreground hover:text-foreground"
+              @click="pomodoroStore.dismissTransition()"
+            >
+              {{ t("pomodoro.pauseForNow") }}
+            </button>
+          </div>
+        </div>
 
         <!-- Centered Phase Heading -->
         <div class="relative text-center">
@@ -291,7 +415,7 @@ onBeforeUnmount(() => {
           </p>
         </div>
 
-        <!-- Spacious Bottom Metric Strip (never cramps or overflows) -->
+        <!-- Spacious Bottom Metric Strip -->
         <div class="relative mt-7 grid grid-cols-1 gap-3 border-t border-border/70 pt-5 sm:grid-cols-2">
           <div class="flex items-center justify-between gap-3 rounded-xl border border-border-subtle bg-background/65 px-4 py-3">
             <div class="min-w-0">
@@ -327,8 +451,9 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- Right Duration Settings Panel -->
+      <!-- Right Settings Panel -->
       <aside class="space-y-3">
+        <!-- Duration Settings -->
         <div class="surface-card rounded-2xl p-4">
           <h2 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             {{ t("pomodoro.durationSettings") }}
@@ -353,7 +478,7 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <!-- Refined Custom Stepper Inputs (keeps input[type="number"] for E2E) -->
+          <!-- Custom Stepper Inputs (keeps input[type="number"] for E2E) -->
           <div class="mt-4 space-y-3 border-t border-border/70 pt-4">
             <div class="flex items-center justify-between gap-2">
               <label for="pomodoro-work-input" class="text-xs font-medium text-muted-foreground">
@@ -417,6 +542,157 @@ onBeforeUnmount(() => {
                   @click="stepBreak(1)"
                 >
                   <Plus class="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Workflow & Interception Settings -->
+        <div class="surface-card rounded-2xl p-4 space-y-3.5">
+          <h2 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            {{ t("pomodoro.flowSettings") }}
+          </h2>
+
+          <div v-if="isDesktopPlatform" class="flex items-center justify-between gap-3">
+            <div class="min-w-0">
+              <div class="text-xs font-medium text-foreground">{{ t("pomodoro.fullscreenOverlay") }}</div>
+              <div class="text-[11px] text-muted-foreground">{{ t("pomodoro.fullscreenOverlayDesc") }}</div>
+            </div>
+            <Switch
+              size="sm"
+              :model-value="flowConfig.fullscreen_overlay"
+              :aria-label="t('pomodoro.fullscreenOverlay')"
+              @update:model-value="(val) => patchFlowConfig('fullscreen_overlay', val)"
+            />
+          </div>
+
+          <div
+            v-if="isDesktopPlatform && flowConfig.fullscreen_overlay"
+            class="flex items-center justify-between gap-3"
+          >
+            <div class="min-w-0">
+              <div class="text-xs font-medium text-foreground">{{ t("pomodoro.keepBreakOverlay") }}</div>
+              <div class="text-[11px] text-muted-foreground">{{ t("pomodoro.keepBreakOverlayDesc") }}</div>
+            </div>
+            <Switch
+              size="sm"
+              :model-value="flowConfig.keep_overlay_during_break"
+              :aria-label="t('pomodoro.keepBreakOverlay')"
+              @update:model-value="(val) => patchFlowConfig('keep_overlay_during_break', val)"
+            />
+          </div>
+
+          <div class="space-y-2 border-t border-border/70 pt-3">
+            <div class="flex items-center justify-between gap-3">
+              <div class="min-w-0">
+                <div class="text-xs font-medium text-foreground">{{ t("pomodoro.autoStartWork") }}</div>
+                <div class="text-[11px] text-muted-foreground">{{ t("pomodoro.autoStartWorkDesc") }}</div>
+              </div>
+              <Switch
+                size="sm"
+                :model-value="flowConfig.auto_start_work"
+                :aria-label="t('pomodoro.autoStartWork')"
+                @update:model-value="(val) => patchFlowConfig('auto_start_work', val)"
+              />
+            </div>
+            <div v-if="flowConfig.auto_start_work" class="flex items-center justify-between gap-2">
+              <span class="text-[11px] text-muted-foreground">{{ t("pomodoro.autoStartDelay") }}</span>
+              <div class="flex items-center gap-1">
+                <button
+                  v-for="sec in autoStartDelayOptions"
+                  :key="sec"
+                  type="button"
+                  class="rounded-md px-2 py-0.5 font-mono text-[11px] transition-colors"
+                  :class="
+                    flowConfig.auto_start_work_delay === sec
+                      ? 'bg-primary text-primary-foreground'
+                      : 'bg-secondary text-muted-foreground hover:text-foreground'
+                  "
+                  @click="patchFlowConfig('auto_start_work_delay', sec)"
+                >
+                  {{ sec }}s
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="space-y-2 border-t border-border/70 pt-3">
+            <div class="flex items-center justify-between gap-3">
+              <div class="min-w-0">
+                <div class="text-xs font-medium text-foreground">{{ t("pomodoro.periodicReminder") }}</div>
+                <div class="text-[11px] text-muted-foreground">{{ t("pomodoro.periodicReminderDesc") }}</div>
+              </div>
+              <Switch
+                size="sm"
+                :model-value="flowConfig.periodic_reminder_enabled"
+                :aria-label="t('pomodoro.periodicReminder')"
+                @update:model-value="(val) => patchFlowConfig('periodic_reminder_enabled', val)"
+              />
+            </div>
+            <div v-if="flowConfig.periodic_reminder_enabled" class="flex items-center justify-between gap-2">
+              <span class="text-[11px] text-muted-foreground">{{ t("pomodoro.reminderInterval") }}</span>
+              <div class="flex items-center gap-1">
+                <button
+                  v-for="sec in reminderIntervalOptions"
+                  :key="sec"
+                  type="button"
+                  class="rounded-md px-2 py-0.5 font-mono text-[11px] transition-colors"
+                  :class="
+                    flowConfig.periodic_reminder_interval === sec
+                      ? 'bg-primary text-primary-foreground'
+                      : 'bg-secondary text-muted-foreground hover:text-foreground'
+                  "
+                  @click="patchFlowConfig('periodic_reminder_interval', sec)"
+                >
+                  {{ sec }}s
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="isDesktopPlatform" class="flex items-center justify-between gap-3 border-t border-border/70 pt-3">
+            <div class="min-w-0">
+              <div class="text-xs font-medium text-foreground">{{ t("pomodoro.trayCountdown") }}</div>
+              <div class="text-[11px] text-muted-foreground">{{ t("pomodoro.trayCountdownDesc") }}</div>
+            </div>
+            <Switch
+              size="sm"
+              :model-value="flowConfig.tray_countdown"
+              :aria-label="t('pomodoro.trayCountdown')"
+              @update:model-value="(val) => patchFlowConfig('tray_countdown', val)"
+            />
+          </div>
+
+          <div class="space-y-2 border-t border-border/70 pt-3">
+            <div class="flex items-center justify-between gap-3">
+              <div class="min-w-0">
+                <div class="text-xs font-medium text-foreground">{{ t("pomodoro.longBreakToggle") }}</div>
+                <div class="text-[11px] text-muted-foreground">{{ t("pomodoro.longBreakToggleDesc") }}</div>
+              </div>
+              <Switch
+                size="sm"
+                :model-value="flowConfig.long_break_enabled"
+                :aria-label="t('pomodoro.longBreakToggle')"
+                @update:model-value="(val) => patchFlowConfig('long_break_enabled', val)"
+              />
+            </div>
+            <div v-if="flowConfig.long_break_enabled" class="flex items-center justify-between gap-2">
+              <span class="text-[11px] text-muted-foreground">{{ t("pomodoro.longBreakDuration") }}</span>
+              <div class="flex items-center gap-1">
+                <button
+                  v-for="min in longBreakOptions"
+                  :key="min"
+                  type="button"
+                  class="rounded-md px-2 py-0.5 font-mono text-[11px] transition-colors"
+                  :class="
+                    flowConfig.long_break_duration === min * 60
+                      ? 'bg-primary text-primary-foreground'
+                      : 'bg-secondary text-muted-foreground hover:text-foreground'
+                  "
+                  @click="patchFlowConfig('long_break_duration', min * 60)"
+                >
+                  {{ min }}m
                 </button>
               </div>
             </div>

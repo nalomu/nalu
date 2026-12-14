@@ -1,4 +1,5 @@
 //! Desktop clipboard capture lives outside the WebView, including while windows are hidden.
+#![cfg_attr(target_os = "windows", allow(dead_code, unused_imports))]
 use super::clipboard::{self, ClipboardEntry};
 use serde::Serialize;
 use tauri::{Emitter, Manager};
@@ -24,7 +25,13 @@ static START: Once = Once::new();
 
 #[tauri::command]
 pub async fn set_clipboard_monitoring(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
-    #[cfg(desktop)]
+    #[cfg(target_os = "windows")]
+    {
+        let _ = (app, enabled);
+        return Ok(());
+    }
+
+    #[cfg(all(desktop, not(target_os = "windows")))]
     {
         tauri::async_runtime::spawn_blocking(move || {
             // Serialize toggles with persistence: after disable returns, no capture can be saved.

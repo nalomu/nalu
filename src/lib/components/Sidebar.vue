@@ -27,7 +27,7 @@ import { useSyncStore } from "$lib/stores/syncStore";
 const route = useRoute();
 const router = useRouter();
 const { t, version } = useI18n();
-const { isRouteEnabled } = useMobile();
+const { isRouteEnabled, isMacOS, modKeySymbol } = useMobile();
 const uiStore = useUiStore();
 const pomodoroStore = usePomodoroStore();
 const clipboardStore = useClipboardStore();
@@ -131,11 +131,14 @@ const syncTooltip = computed(() => {
     class="flex h-full shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground transition-[width] duration-200 ease-out select-none"
     :class="sidebarCollapsed ? 'w-[58px]' : 'w-[224px]'"
   >
-    <!-- macOS traffic-lights drag strip + Brand header -->
+    <!-- Traffic-lights drag strip (macOS) + Brand header -->
     <div
       data-tauri-drag-region
-      class="flex shrink-0 items-center justify-between pt-9 pb-2.5"
-      :class="sidebarCollapsed ? 'flex-col gap-2 px-2' : 'px-3.5'"
+      class="flex shrink-0 items-center justify-between pb-2.5"
+      :class="[
+        isMacOS ? 'pt-9' : 'pt-3',
+        sidebarCollapsed ? 'flex-col gap-2 px-2' : 'px-3.5',
+      ]"
     >
       <button
         type="button"
@@ -159,7 +162,7 @@ const syncTooltip = computed(() => {
       <button
         type="button"
         class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-        :title="`${sidebarCollapsed ? t('shell.expandSidebar') : t('shell.collapseSidebar')} (⌘B)`"
+        :title="`${sidebarCollapsed ? t('shell.expandSidebar') : t('shell.collapseSidebar')} (${modKeySymbol}B)`"
         :aria-label="sidebarCollapsed ? t('shell.expandSidebar') : t('shell.collapseSidebar')"
         @click="uiStore.toggleSidebar()"
       >

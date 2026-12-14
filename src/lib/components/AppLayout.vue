@@ -25,7 +25,7 @@ import { useToastStore } from "$lib/stores/toastStore";
 const router = useRouter();
 const route = useRoute();
 const { t, locale, version } = useI18n();
-const { isMobile, isMobilePlatform, isDesktopPlatform, isRouteEnabled } = useMobile();
+const { isMobile, isMobilePlatform, isDesktopPlatform, isClipboardSupported, modKeySymbol, isRouteEnabled } = useMobile();
 const clipboardStore = useClipboardStore();
 const settingsStore = useSettingsStore();
 const uiStore = useUiStore();
@@ -153,7 +153,7 @@ const commands = computed<CommandItem[]>(() => {
     icon: "skip",
     action: () => pomodoroStore.skip(),
   });
-  if (isDesktopPlatform.value) {
+  if (isClipboardSupported.value) {
     list.push({
       id: "ctrl-clipboard-toggle",
       name: t("commandPalette.toggleClipboard"),
@@ -174,13 +174,15 @@ const commands = computed<CommandItem[]>(() => {
         void invoke("toggle_clipboard_popup").catch(() => {});
       },
     });
+  }
+  if (isDesktopPlatform.value) {
     list.push({
       id: "ctrl-ai-drawer",
       name: t("commandPalette.toggleAiDrawer"),
       description: t("shell.aiCopilot"),
       category: t("commandPalette.quickControls"),
       keywords: ["ai", "copilot", "drawer", "抽屉", "助手"],
-      shortcut: "⌘J",
+      shortcut: `${modKeySymbol.value}J`,
       icon: "ai",
       action: () => {
         if (route.name === "ai") return;
@@ -197,7 +199,7 @@ const commands = computed<CommandItem[]>(() => {
       description: uiStore.sidebarCollapsed ? t("shell.expandSidebar") : t("shell.collapseSidebar"),
       category: t("commandPalette.appearance"),
       keywords: ["sidebar", "collapse", "侧边栏", "折叠"],
-      shortcut: "⌘B",
+      shortcut: `${modKeySymbol.value}B`,
       icon: "sidebar",
       action: () => uiStore.toggleSidebar(),
     });
@@ -261,7 +263,7 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 function refreshClipboardPermissions() {
-  if (isDesktopPlatform.value && clipboardStore.monitoring) {
+  if (isClipboardSupported.value && clipboardStore.monitoring) {
     clipboardStore.refreshDiskAccess().catch(console.error);
   }
 }
@@ -355,7 +357,7 @@ onMounted(async () => {
     });
   }
   await ensureMobileBackListener();
-  if (isDesktopPlatform.value && clipboardStore.monitoring) {
+  if (isClipboardSupported.value && clipboardStore.monitoring) {
     invoke("register_clipboard_shortcut", { shortcut: settingsStore.clipboardShortcut }).catch(() => {});
   }
 });
@@ -370,9 +372,9 @@ watch(
   { immediate: true },
 );
 watch(
-  () => clipboardStore.monitoring,
-  (enabled) => {
-    if (!isDesktopPlatform.value) return;
+  [() => clipboardStore.monitoring, isClipboardSupported],
+  ([enabled, supported]) => {
+    if (!supported) return;
     if (enabled) {
       invoke("register_clipboard_shortcut", { shortcut: settingsStore.clipboardShortcut }).catch(() => {});
     } else {

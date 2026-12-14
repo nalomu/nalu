@@ -7,21 +7,25 @@ const permissionGuideKey = "nalu-clipboard-full-disk-guide-v1";
 
 export function useClipboardMonitor() {
   const store = useClipboardStore();
-  const { isDesktopPlatform } = useMobile();
+  const { isClipboardSupported } = useMobile();
   // Queue transitions so rapid toggles cannot leave the native monitor in an older state.
   let pending = Promise.resolve();
   let previouslyEnabled = false;
   let initialized = false;
-  watch([() => store.monitoring, isDesktopPlatform], ([enabled, desktop]) => {
-    const requestGuide = enabled && desktop && (
+  watch([() => store.monitoring, isClipboardSupported], ([enabled, supported]) => {
+    const requestGuide = enabled && supported && (
       localStorage.getItem(permissionGuideKey) !== "true" || (initialized && !previouslyEnabled)
     );
     initialized = true;
-    previouslyEnabled = enabled && desktop;
+    previouslyEnabled = enabled && supported;
     pending = pending.then(async () => {
-      await invoke("set_clipboard_monitoring", { enabled: enabled && desktop });
+      if (!supported) {
+        store.monitorError = "";
+        return;
+      }
+      await invoke("set_clipboard_monitoring", { enabled });
       store.monitorError = "";
-      if (!enabled || !desktop) return;
+      if (!enabled) return;
       try {
         await store.refreshDiskAccess();
         // Existing users get one migration guide. Later launches do not reopen Settings.

@@ -2,9 +2,10 @@
  * Global notification listeners for Pomodoro and Alarm.
  * Initialized once in AppLayout so notifications work regardless of the current page.
  *
- * Pomodoro timer-end events are emitted by the Rust backend (pomodoro.rs).
- * Alarm trigger events are emitted by the Rust backend (alarm.rs alarm checker).
+ * Pomodoro timer-end, auto-start, and periodic-reminder events are emitted by the Rust
+ * backend (pomodoro.rs). Alarm trigger events are emitted by alarm.rs.
  * All timing logic runs in Rust — immune to WebView JS throttling when the window is hidden.
+ * All audio playback stays strictly in the "main" WebView to prevent duplicate audio.
  */
 import { emit, listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
@@ -19,7 +20,7 @@ import {
 import { showAlert, dismissAlert } from "$lib/stores/alertStore";
 import { type SoundChoice, useSettingsStore } from "$lib/stores/settingsStore";
 import { POMODORO_STATE_CHANGED_EVENT } from "$lib/utils/pomodoroEvents";
-import type { Task } from "$lib/types";
+import type { PomodoroState, Task } from "$lib/types";
 
 let initialized = false;
 const notificationWindowId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
@@ -29,6 +30,7 @@ const notifiedScheduleTaskIds = new Set<string>();
 
 // Guard against duplicate alarm fires (e.g. queued events from hidden webview)
 let activeAlarmId: string | null = null;
+let pomodoroAlertOpen = false;
 
 interface AlarmPayload {
   id: string;
@@ -59,10 +61,9 @@ function fireAlarm(alarm: AlarmPayload) {
   // from queued events when the webview was hidden
   if (activeAlarmId === alarm.id) return;
   activeAlarmId = alarm.id;
+  pomodoroAlertOpen = false;
 
   // CRITICAL: clean up any previous sound BEFORE starting new ones.
-  // Without this, rapid-fire events overwrite loopTimer but leave the
-  // old timer running → orphan loop that can never be stopped.
   stopAllAlertAudio("alarm-start");
 
   const body = alarm.label || "闹钟响了";
@@ -106,6 +107,7 @@ function claimPomodoroEvent(key: string) {
 }
 
 async function resumePomodoro() {
+  pomodoroAlertOpen = false;
   stopAllAlertAudio("pomodoro-resume");
   try {
     await invoke("pomodoro_start");
@@ -125,23 +127,36 @@ async function canHandleGlobalNotifications() {
 
 function showPomodoroEndAlert(options: {
   key: string;
+  soundTarget: "pomodoroStart" | "pomodoroEnd";
   notificationBody: string;
   title: string;
   body: string;
   buttonText: string;
+  snoozeText?: string;
+  snoozeMinutes?: number;
 }) {
   if (!claimPomodoroEvent(options.key)) return;
   const settings = useSettingsStore();
   stopAllAlertAudio("pomodoro-end");
   sendNotification({ title: "番茄钟", body: options.notificationBody, silent: true });
-  playAlertChime(settings.soundSettings.pomodoroEnd, settings.soundSettings.volume);
+  playAlertChime(settings.soundSettings[options.soundTarget], settings.soundSettings.volume);
+  pomodoroAlertOpen = true;
   showAlert({
     title: options.title,
     body: options.body,
     buttonText: options.buttonText,
+    snoozeText: options.snoozeText,
     onDismiss: () => {
       void resumePomodoro();
     },
+    onSnooze: options.snoozeMinutes
+      ? () => {
+          pomodoroAlertOpen = false;
+          stopAllAlertAudio("pomodoro-snooze");
+          dismissAlert();
+          void invoke("pomodoro_snooze", { minutes: options.snoozeMinutes }).catch(() => {});
+        }
+      : undefined,
   });
 }
 
@@ -190,25 +205,75 @@ export async function initGlobalNotifications() {
   initialized = true;
   if (!(await canHandleGlobalNotifications())) return;
 
-  // ── Pomodoro: listen for timer-end events ──
+  // ── Pomodoro: work finished -> enter relaxation (progressive break sound) ──
   await listen<number>("pomodoro-work-end", ({ payload }) => {
     showPomodoroEndAlert({
       key: `work:${payload}`,
+      soundTarget: "pomodoroEnd",
       notificationBody: "工作时段结束！该休息了。",
-      title: "🍅 工作结束",
-      body: "工作时段结束！该休息了。",
+      title: "🌿 专注完成，该放松一下了",
+      body: "工作时段结束！可以站起来活动下、看看远处。",
       buttonText: "开始休息",
+      snoozeText: "再专注 5 分钟",
+      snoozeMinutes: 5,
     });
   });
 
+  // ── Pomodoro: break finished -> enter focus (progressive focus sound) ──
   await listen<number>("pomodoro-break-end", ({ payload }) => {
     showPomodoroEndAlert({
       key: `break:${payload}`,
-      notificationBody: "休息结束！继续工作吧。",
-      title: "🍅 休息结束",
-      body: "休息结束！继续工作吧。",
-      buttonText: "开始专注",
+      soundTarget: "pomodoroStart",
+      notificationBody: "休息结束！准备回到专注状态。",
+      title: "✨ 休息结束，准备开始专注",
+      body: "休息结束！继续下一轮工作吧（开启自动模式后将超时自动开始）。",
+      buttonText: "立即专注",
+      snoozeText: "再歇 5 分钟",
+      snoozeMinutes: 5,
     });
+  });
+
+  // ── Pomodoro: periodic reminder while user hasn't responded ──
+  await listen<string>("pomodoro-periodic-reminder", ({ payload }) => {
+    if (activeAlarmId) return;
+    const settings = useSettingsStore();
+    const isBreakEnd = payload === "break-end";
+    const target = isBreakEnd ? "pomodoroStart" : "pomodoroEnd";
+    sendNotification({
+      title: "番茄钟提醒",
+      body: isBreakEnd ? "休息已结束，记得开始下一轮专注。" : "专注时段已结束，记得休息一下。",
+      silent: true,
+    });
+    playAlertChime(settings.soundSettings[target], settings.soundSettings.volume);
+  });
+
+  // ── Pomodoro: auto-start work after break-end timeout ──
+  await listen<number>("pomodoro-auto-work-started", () => {
+    if (pomodoroAlertOpen) {
+      pomodoroAlertOpen = false;
+      dismissAlert();
+    }
+    sendNotification({
+      title: "番茄钟",
+      body: "已自动开始新一轮专注。",
+      silent: true,
+    });
+  });
+
+  // ── Pomodoro: secondary overlay requesting focus-enter cue from main webview ──
+  await listen("pomodoro-play-focus-cue", () => {
+    if (activeAlarmId) return;
+    const settings = useSettingsStore();
+    stopAllAlertAudio("pomodoro-start");
+    playAlertChime(settings.soundSettings.pomodoroStart, settings.soundSettings.volume);
+  });
+
+  // ── Pomodoro: clear in-app alert if handled from fullscreen overlay ──
+  await listen<PomodoroState>(POMODORO_STATE_CHANGED_EVENT, ({ payload }) => {
+    if (pomodoroAlertOpen && payload && !payload.pending_transition) {
+      pomodoroAlertOpen = false;
+      dismissAlert();
+    }
   });
 
   // ── Alarm: listen for alarm-triggered events from Rust backend ──

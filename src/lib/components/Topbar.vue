@@ -21,6 +21,7 @@ import {
   Settings,
 } from "lucide-vue-next";
 import { useI18n } from "$lib/i18n";
+import { useMobile } from "$lib/composables/useMobile";
 import { useUiStore } from "$lib/stores/uiStore";
 import { useSettingsStore } from "$lib/stores/settingsStore";
 import { usePomodoroStore } from "$lib/stores/pomodoroStore";
@@ -29,6 +30,7 @@ import type { ThemeMode } from "$lib/utils/theme";
 const route = useRoute();
 const router = useRouter();
 const { t } = useI18n();
+const { modKeySymbol } = useMobile();
 const uiStore = useUiStore();
 const settingsStore = useSettingsStore();
 const pomodoroStore = usePomodoroStore();
@@ -97,7 +99,7 @@ function handleAiToggle() {
     >
       <Search class="h-3.5 w-3.5 shrink-0 text-subtle-foreground" />
       <span class="flex-1 truncate text-left">{{ t("shell.searchPlaceholder") }}</span>
-      <kbd class="kbd-chip">⌘K</kbd>
+      <kbd class="kbd-chip">{{ modKeySymbol }}K</kbd>
     </button>
 
     <!-- Right: Status pills & global controls -->
@@ -106,7 +108,7 @@ function handleAiToggle() {
       <button
         type="button"
         class="flex h-7 w-7 items-center justify-center rounded-md border border-border bg-card text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground md:hidden"
-        :title="`${t('shell.searchPlaceholder')} (⌘K)`"
+        :title="`${t('shell.searchPlaceholder')} (${modKeySymbol}K)`"
         @click="uiStore.openCommandPalette()"
       >
         <Search class="h-3.5 w-3.5" />
@@ -173,12 +175,12 @@ function handleAiToggle() {
             ? 'border-primary/40 bg-accent text-accent-foreground'
             : 'border-border bg-card text-muted-foreground hover:bg-secondary hover:text-foreground'
         "
-        :title="`${t('shell.aiCopilot')} (⌘J)`"
+        :title="`${t('shell.aiCopilot')} (${modKeySymbol}J)`"
         @click="handleAiToggle"
       >
         <Sparkles class="h-3.5 w-3.5 text-primary" />
         <span class="hidden sm:inline">{{ t("shell.aiCopilot") }}</span>
-        <kbd class="kbd-chip hidden lg:inline-flex">⌘J</kbd>
+        <kbd class="kbd-chip hidden lg:inline-flex">{{ modKeySymbol }}J</kbd>
       </button>
     </div>
   </header>

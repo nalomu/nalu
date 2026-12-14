@@ -46,7 +46,7 @@ import { playAlertChime } from "$lib/utils/alertSound";
 
 const router = useRouter();
 const { t, locale } = useI18n();
-const { isMobile, isMobilePlatform, isRouteEnabled } = useMobile();
+const { isMobile, isMobilePlatform, isClipboardSupported, isRouteEnabled } = useMobile();
 const clipboard = useClipboardStore();
 const settings = useSettingsStore();
 const pomodoroStore = usePomodoroStore();
@@ -181,6 +181,7 @@ function widgetDefinition(id: DashboardWidgetId) {
 function isWidgetVisible(widget: DashboardWidgetDefinition) {
   if (widget.desktopOnly && isMobile.value) return false;
   if (widget.mobileOnly && !isMobile.value) return false;
+  if (widget.id === "clipboard" && !isClipboardSupported.value) return false;
   return true;
 }
 
@@ -385,9 +386,13 @@ async function loadData() {
   try {
     notes.value = await invoke("get_notes");
   } catch {}
-  try {
-    entries.value = await invoke("get_clipboard_history", { limit: 5 });
-  } catch {}
+  if (isClipboardSupported.value) {
+    try {
+      entries.value = await invoke("get_clipboard_history", { limit: 5 });
+    } catch {}
+  } else {
+    entries.value = [];
+  }
   try {
     alarms.value = await invoke("get_alarms");
   } catch {}
@@ -823,7 +828,7 @@ watch(
 
             <!-- Clipboard Monitor Switch -->
             <div
-              v-if="!isMobile"
+              v-if="isClipboardSupported"
               class="flex items-center justify-between gap-3 rounded-lg border border-border-subtle bg-background/60 px-3 py-2.5"
             >
               <div class="min-w-0">
@@ -1047,7 +1052,7 @@ watch(
         </section>
 
         <!-- 6. Recent Clipboard Card -->
-        <section v-else-if="widget.id === 'clipboard' && !isMobile" class="surface-card flex-1 rounded-xl p-4">
+        <section v-else-if="widget.id === 'clipboard' && isClipboardSupported" class="surface-card flex-1 rounded-xl p-4">
           <div class="mb-3 flex items-center justify-between gap-2">
             <h2 class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               <Scissors class="h-3.5 w-3.5" />

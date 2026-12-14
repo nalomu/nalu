@@ -21,6 +21,8 @@ jobs:
             target: aarch64-apple-darwin
           - platform: macos-latest
             target: x86_64-apple-darwin
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
 
     runs-on: ${{ matrix.platform }}
 
@@ -45,6 +47,7 @@ jobs:
           workspaces: src-tauri
 
       - name: Prepare macOS code signing certificate
+        if: runner.os == 'macOS'
         id: macos-signing
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -101,6 +104,7 @@ jobs:
           fi
 
       - name: Configure Apple notarization when credentials are available
+        if: runner.os == 'macOS'
         env:
           NOTARIZATION_APPLE_ID: ${{ secrets.APPLE_ID }}
           NOTARIZATION_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}

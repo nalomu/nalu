@@ -86,13 +86,29 @@ export interface Alarm {
   created_at: string;
 }
 
+export interface PomodoroFlowConfig {
+  fullscreen_overlay: boolean;
+  keep_overlay_during_break: boolean;
+  auto_start_work: boolean;
+  auto_start_work_delay: number;
+  periodic_reminder_enabled: boolean;
+  periodic_reminder_interval: number;
+  tray_countdown: boolean;
+  long_break_enabled: boolean;
+  long_break_duration: number;
+}
+
 export interface PomodoroState {
   is_running: boolean;
   is_break: boolean;
+  is_long_break?: boolean;
   remaining_seconds: number;
   work_duration: number;
   break_duration: number;
   completed_count: number;
+  pending_transition?: "work-end" | "break-end" | null;
+  auto_start_countdown?: number | null;
+  waiting_seconds?: number;
 }
 
 export interface CommandItem {

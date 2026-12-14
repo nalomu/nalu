@@ -48,7 +48,7 @@ const syncStore = useSyncStore();
 const toastStore = useToastStore();
 const { locale, theme, aiConfig, clipboardRetention, soundSettings } = storeToRefs(settings);
 const { t } = useI18n();
-const { isDesktopPlatform, isMobilePlatform } = useMobile();
+const { isDesktopPlatform, isMobilePlatform, isClipboardSupported } = useMobile();
 
 const activeSection = ref<SettingsSection>("general");
 const autostartEnabled = ref(false);
@@ -59,14 +59,21 @@ const customCount = ref(clipboardRetention.value.count);
 const recordingShortcut = ref(false);
 const DEFAULT_SHORTCUT = "CmdOrCtrl+Shift+V";
 
-const desktopCategories = computed<Array<{ id: SettingsSection; label: string; icon: typeof SlidersHorizontal }>>(() => [
-  { id: "general", label: t("shell.settingsGeneral"), icon: SlidersHorizontal },
-  { id: "sound", label: t("shell.settingsSound"), icon: Volume2 },
-  { id: "clipboard", label: t("shell.settingsClipboard"), icon: Scissors },
-  { id: "ai", label: t("shell.settingsAi"), icon: Sparkles },
-  { id: "sync", label: t("shell.settingsSync"), icon: Cloud },
-  { id: "about", label: t("shell.settingsAbout"), icon: Info },
-]);
+const desktopCategories = computed<Array<{ id: SettingsSection; label: string; icon: typeof SlidersHorizontal }>>(() => {
+  const items: Array<{ id: SettingsSection; label: string; icon: typeof SlidersHorizontal }> = [
+    { id: "general", label: t("shell.settingsGeneral"), icon: SlidersHorizontal },
+    { id: "sound", label: t("shell.settingsSound"), icon: Volume2 },
+  ];
+  if (isClipboardSupported.value) {
+    items.push({ id: "clipboard", label: t("shell.settingsClipboard"), icon: Scissors });
+  }
+  items.push(
+    { id: "ai", label: t("shell.settingsAi"), icon: Sparkles },
+    { id: "sync", label: t("shell.settingsSync"), icon: Cloud },
+    { id: "about", label: t("shell.settingsAbout"), icon: Info },
+  );
+  return items;
+});
 
 interface CopiedSound {
   path: string;
@@ -312,7 +319,7 @@ onMounted(async () => {
     appVersion.value = await getVersion();
   } catch {}
   void syncStore.loadConfig();
-  if (isDesktopPlatform.value) runCleanup();
+  if (isClipboardSupported.value) runCleanup();
 });
 </script>
 

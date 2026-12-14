@@ -5,6 +5,7 @@ on:
     branches: [master]
   pull_request:
     branches: [master]
+  workflow_dispatch:
 
 env:
   # Suppress Node.js 20 deprecation warnings from actions (checkout, etc.)
@@ -30,8 +31,15 @@ jobs:
 
       - run: pnpm test
 
+      - run: pnpm build
+
   rust:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
