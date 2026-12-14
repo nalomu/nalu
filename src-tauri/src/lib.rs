@@ -1200,16 +1200,14 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error building tauri application")
         .run(|app, event| {
-            #[cfg(not(desktop))]
+            #[cfg(not(target_os = "macos"))]
             {
-                let _ = app;
-                let _ = event;
+                let _ = (app, event);
             }
 
             // Handle macOS dock icon click / reopen event
-            #[cfg(desktop)]
+            #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = event {
-                #[cfg(target_os = "macos")]
                 if should_suppress_reopen_for_popup() {
                     tracing::info!("[Reopen] suppressed main window activation from popup");
                     return;

@@ -502,7 +502,7 @@ fn platform_mysqldump_candidates() -> Vec<PathBuf> {
                 );
             }
         }
-        return candidates;
+        candidates
     }
 
     #[cfg(target_os = "linux")]
