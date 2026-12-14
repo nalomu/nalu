@@ -839,7 +839,10 @@ fn read_image_bytes_from_content(content: &str) -> Result<Vec<u8>, String> {
         return Ok(data_url_bytes);
     }
 
-    if trimmed.starts_with("file://") || trimmed.starts_with('/') {
+    if trimmed.starts_with("file://")
+        || trimmed.starts_with('/')
+        || std::path::Path::new(trimmed).is_absolute()
+    {
         let path = normalize_file_path(trimmed);
         return std::fs::read(&path).map_err(|e| {
             let marker = if e.kind() == std::io::ErrorKind::PermissionDenied
