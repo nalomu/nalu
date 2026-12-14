@@ -525,7 +525,7 @@ fn register_clipboard_shortcut(app: tauri::AppHandle, shortcut: String) -> Resul
     {
         let _ = app;
         let _ = shortcut;
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(all(desktop, not(target_os = "windows")))]
@@ -589,7 +589,7 @@ fn unregister_clipboard_shortcut(app: tauri::AppHandle) -> Result<(), String> {
     #[cfg(any(not(desktop), target_os = "windows"))]
     {
         let _ = app;
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(all(desktop, not(target_os = "windows")))]

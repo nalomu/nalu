@@ -28,7 +28,7 @@ pub async fn set_clipboard_monitoring(app: tauri::AppHandle, enabled: bool) -> R
     #[cfg(target_os = "windows")]
     {
         let _ = (app, enabled);
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(all(desktop, not(target_os = "windows")))]
