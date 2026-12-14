@@ -1,6 +1,6 @@
 {
   "name": "nalu",
-  "version": "0.4.7",
+  "version": "0.4.8",
   "description": "Nalu - Local-first personal assistant base",
   "engines": {
     "node": ">=22.22.0"
