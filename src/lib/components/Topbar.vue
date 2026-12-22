@@ -11,6 +11,8 @@ import {
   Timer,
   Play,
   Pause,
+  Volume2,
+  VolumeX,
   LayoutDashboard,
   CheckSquare,
   FileText,
@@ -37,7 +39,7 @@ const pomodoroStore = usePomodoroStore();
 
 const { theme } = storeToRefs(settingsStore);
 const { aiDrawerOpen } = storeToRefs(uiStore);
-const { state: pomodoroState, formattedTime, isActiveSession } = storeToRefs(pomodoroStore);
+const { state: pomodoroState, flowConfig: pomodoroFlowConfig, formattedTime, isActiveSession } = storeToRefs(pomodoroStore);
 
 const routeMetaMap: Record<string, { labelKey: string; icon: typeof LayoutDashboard }> = {
   dashboard: { labelKey: "nav.dashboard", icon: LayoutDashboard },
@@ -150,6 +152,17 @@ function handleAiToggle() {
         >
           <Pause v-if="pomodoroState.is_running" class="h-3 w-3" />
           <Play v-else class="h-3 w-3" />
+        </button>
+        <button
+          type="button"
+          class="flex h-full items-center justify-center border-l border-border/70 px-1.5 transition-colors hover:bg-secondary/80"
+          :class="pomodoroFlowConfig.muted ? 'text-warning' : ''"
+          :title="pomodoroFlowConfig.muted ? t('pomodoro.unmute') : t('pomodoro.mute')"
+          :aria-label="pomodoroFlowConfig.muted ? t('pomodoro.unmute') : t('pomodoro.mute')"
+          @click="pomodoroStore.toggleMute()"
+        >
+          <VolumeX v-if="pomodoroFlowConfig.muted" class="h-3 w-3" />
+          <Volume2 v-else class="h-3 w-3" />
         </button>
       </div>
 

@@ -5,6 +5,7 @@ import {
   Coffee,
   Eraser,
   Maximize2,
+  Minimize2,
   Minus,
   Pause,
   Play,
@@ -12,6 +13,8 @@ import {
   RotateCcw,
   SkipForward,
   Timer,
+  Volume2,
+  VolumeX,
 } from "lucide-vue-next";
 import { useI18n } from "$lib/i18n";
 import PageHeader from "$lib/components/ui/PageHeader.vue";
@@ -19,7 +22,7 @@ import Badge from "$lib/components/ui/Badge.vue";
 import Switch from "$lib/components/ui/Switch.vue";
 import { useMobile } from "$lib/composables/useMobile";
 import { usePomodoroStore } from "$lib/stores/pomodoroStore";
-import type { PomodoroFlowConfig } from "$lib/types";
+import type { PomodoroFlowConfig, PomodoroOverlayMode } from "$lib/types";
 
 const { t, locale } = useI18n();
 const { isMobilePlatform, isDesktopPlatform } = useMobile();
@@ -45,6 +48,11 @@ const presets = computed(() => [
 const autoStartDelayOptions = [5, 10, 15, 30];
 const reminderIntervalOptions = [30, 60, 120];
 const longBreakOptions = [10, 15, 20];
+const overlayModeOptions = computed<Array<{ value: PomodoroOverlayMode; label: string }>>(() => [
+  { value: "fullscreen", label: t("pomodoro.overlayModeFullscreen") },
+  { value: "mini", label: t("pomodoro.overlayModeMini") },
+  { value: "off", label: t("pomodoro.overlayModeOff") },
+]);
 
 const tickMarks = Array.from({ length: 60 }, (_, index) => {
   const angle = (index * 6 - 90) * (Math.PI / 180);
@@ -139,6 +147,14 @@ function patchFlowConfig<K extends keyof PomodoroFlowConfig>(key: K, value: Pomo
   void pomodoroStore.updateFlowConfig({ [key]: value });
 }
 
+async function openMiniWindow() {
+  await pomodoroStore.showOverlay("mini");
+}
+
+async function openFullscreenWindow() {
+  await pomodoroStore.showOverlay("fullscreen");
+}
+
 function handleKeydown(event: KeyboardEvent) {
   if (event.code !== "Space") return;
   const target = event.target as HTMLElement | null;
@@ -176,10 +192,34 @@ onBeforeUnmount(() => {
       </template>
       <template #actions>
         <button
+          type="button"
+          class="inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors"
+          :class="
+            flowConfig.muted
+              ? 'border-warning/40 bg-warning/12 text-warning hover:bg-warning/20'
+              : 'border-border bg-card text-muted-foreground hover:border-primary/35 hover:bg-secondary hover:text-foreground'
+          "
+          :title="flowConfig.muted ? t('pomodoro.unmute') : t('pomodoro.mute')"
+          @click="pomodoroStore.toggleMute()"
+        >
+          <VolumeX v-if="flowConfig.muted" class="h-3.5 w-3.5" />
+          <Volume2 v-else class="h-3.5 w-3.5" />
+          <span>{{ flowConfig.muted ? t("pomodoro.muted") : t("pomodoro.mute") }}</span>
+        </button>
+        <button
           v-if="isDesktopPlatform"
           type="button"
           class="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/35 hover:bg-secondary hover:text-foreground"
-          @click="pomodoroStore.showOverlay()"
+          @click="openMiniWindow"
+        >
+          <Minimize2 class="h-3.5 w-3.5" />
+          <span>{{ t("pomodoro.openMiniWindow") }}</span>
+        </button>
+        <button
+          v-if="isDesktopPlatform"
+          type="button"
+          class="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/35 hover:bg-secondary hover:text-foreground"
+          @click="openFullscreenWindow"
         >
           <Maximize2 class="h-3.5 w-3.5" />
           <span>{{ timerState.is_break || timerState.pending_transition ? t("pomodoro.openOverlay") : t("pomodoro.previewOverlay") }}</span>
@@ -554,21 +594,31 @@ onBeforeUnmount(() => {
             {{ t("pomodoro.flowSettings") }}
           </h2>
 
-          <div v-if="isDesktopPlatform" class="flex items-center justify-between gap-3">
+          <div v-if="isDesktopPlatform" class="space-y-2">
             <div class="min-w-0">
-              <div class="text-xs font-medium text-foreground">{{ t("pomodoro.fullscreenOverlay") }}</div>
-              <div class="text-[11px] text-muted-foreground">{{ t("pomodoro.fullscreenOverlayDesc") }}</div>
+              <div class="text-xs font-medium text-foreground">{{ t("pomodoro.overlayMode") }}</div>
+              <div class="text-[11px] text-muted-foreground">{{ t("pomodoro.overlayModeDesc") }}</div>
             </div>
-            <Switch
-              size="sm"
-              :model-value="flowConfig.fullscreen_overlay"
-              :aria-label="t('pomodoro.fullscreenOverlay')"
-              @update:model-value="(val) => patchFlowConfig('fullscreen_overlay', val)"
-            />
+            <div class="grid grid-cols-3 gap-1 rounded-lg bg-secondary/80 p-1">
+              <button
+                v-for="opt in overlayModeOptions"
+                :key="opt.value"
+                type="button"
+                class="rounded-md px-2 py-1 text-[11px] font-medium transition-colors"
+                :class="
+                  flowConfig.overlay_mode === opt.value
+                    ? 'bg-primary text-primary-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                "
+                @click="pomodoroStore.setOverlayMode(opt.value)"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
           </div>
 
           <div
-            v-if="isDesktopPlatform && flowConfig.fullscreen_overlay"
+            v-if="isDesktopPlatform && flowConfig.overlay_mode !== 'off'"
             class="flex items-center justify-between gap-3"
           >
             <div class="min-w-0">
@@ -580,6 +630,19 @@ onBeforeUnmount(() => {
               :model-value="flowConfig.keep_overlay_during_break"
               :aria-label="t('pomodoro.keepBreakOverlay')"
               @update:model-value="(val) => patchFlowConfig('keep_overlay_during_break', val)"
+            />
+          </div>
+
+          <div class="flex items-center justify-between gap-3 border-t border-border/70 pt-3">
+            <div class="min-w-0">
+              <div class="text-xs font-medium text-foreground">{{ t("pomodoro.muteToggle") }}</div>
+              <div class="text-[11px] text-muted-foreground">{{ t("pomodoro.muteToggleDesc") }}</div>
+            </div>
+            <Switch
+              size="sm"
+              :model-value="flowConfig.muted"
+              :aria-label="t('pomodoro.muteToggle')"
+              @update:model-value="(val) => patchFlowConfig('muted', val)"
             />
           </div>
 

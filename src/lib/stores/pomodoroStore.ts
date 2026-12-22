@@ -3,13 +3,15 @@ import { computed, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { PomodoroFlowConfig, PomodoroState } from "$lib/types";
+import type { PomodoroFlowConfig, PomodoroOverlayMode, PomodoroState } from "$lib/types";
 import { POMODORO_STATE_CHANGED_EVENT } from "$lib/utils/pomodoroEvents";
 import { playAlertChime, stopAllAlertAudio } from "$lib/utils/alertSound";
 import { useSettingsStore } from "$lib/stores/settingsStore";
 
 const DURATIONS_KEY = "nalu-pomodoro-durations";
-const FLOW_CONFIG_KEY = "nalu-pomodoro-flow-config";
+export const POMODORO_FLOW_CONFIG_KEY = "nalu-pomodoro-flow-config";
+export const POMODORO_CONFIG_CHANGED_EVENT = "pomodoro-config-changed";
+export const POMODORO_OVERLAY_MODE_EVENT = "pomodoro-overlay-mode";
 
 const defaultState: PomodoroState = {
   is_running: false,
@@ -26,6 +28,8 @@ const defaultState: PomodoroState = {
 
 export const defaultFlowConfig: PomodoroFlowConfig = {
   fullscreen_overlay: true,
+  overlay_mode: "fullscreen",
+  muted: false,
   keep_overlay_during_break: true,
   auto_start_work: true,
   auto_start_work_delay: 10,
@@ -35,6 +39,20 @@ export const defaultFlowConfig: PomodoroFlowConfig = {
   long_break_enabled: true,
   long_break_duration: 900,
 };
+
+function normalizeFlowConfig(raw?: Partial<PomodoroFlowConfig> | null): PomodoroFlowConfig {
+  const merged = { ...defaultFlowConfig, ...(raw ?? {}) };
+  let overlayMode: PomodoroOverlayMode = merged.overlay_mode;
+  if (overlayMode !== "fullscreen" && overlayMode !== "mini" && overlayMode !== "off") {
+    overlayMode = merged.fullscreen_overlay ? "fullscreen" : "off";
+  }
+  return {
+    ...merged,
+    overlay_mode: overlayMode,
+    fullscreen_overlay: overlayMode !== "off",
+    muted: Boolean(merged.muted),
+  };
+}
 
 export const usePomodoroStore = defineStore("pomodoro", () => {
   const state = ref<PomodoroState>({ ...defaultState });
@@ -47,6 +65,7 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
   let unlistenWorkEnd: UnlistenFn | undefined;
   let unlistenBreakEnd: UnlistenFn | undefined;
   let unlistenStateChanged: UnlistenFn | undefined;
+  let unlistenConfigChanged: UnlistenFn | undefined;
 
   const minutes = computed(() => Math.floor(state.value.remaining_seconds / 60));
   const seconds = computed(() => state.value.remaining_seconds % 60);
@@ -101,17 +120,17 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
 
   function loadSavedFlowConfig() {
     try {
-      const saved = localStorage.getItem(FLOW_CONFIG_KEY);
+      const saved = localStorage.getItem(POMODORO_FLOW_CONFIG_KEY);
       if (saved) {
         const parsed = JSON.parse(saved) as Partial<PomodoroFlowConfig>;
-        flowConfig.value = { ...defaultFlowConfig, ...parsed };
+        flowConfig.value = normalizeFlowConfig(parsed);
       }
     } catch {}
   }
 
   function saveFlowConfigLocal() {
     try {
-      localStorage.setItem(FLOW_CONFIG_KEY, JSON.stringify(flowConfig.value));
+      localStorage.setItem(POMODORO_FLOW_CONFIG_KEY, JSON.stringify(flowConfig.value));
     } catch {}
   }
 
@@ -121,16 +140,34 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
         config: flowConfig.value,
       });
       if (synced && typeof synced === "object") {
-        flowConfig.value = { ...defaultFlowConfig, ...synced };
+        flowConfig.value = normalizeFlowConfig(synced);
         saveFlowConfigLocal();
       }
     } catch {}
   }
 
   async function updateFlowConfig(patch: Partial<PomodoroFlowConfig>) {
-    flowConfig.value = { ...flowConfig.value, ...patch };
+    const nextPatch: Partial<PomodoroFlowConfig> = { ...patch };
+    if (nextPatch.overlay_mode !== undefined) {
+      nextPatch.fullscreen_overlay = nextPatch.overlay_mode !== "off";
+    } else if (nextPatch.fullscreen_overlay !== undefined) {
+      nextPatch.overlay_mode = nextPatch.fullscreen_overlay ? "fullscreen" : "off";
+    }
+    flowConfig.value = normalizeFlowConfig({ ...flowConfig.value, ...nextPatch });
     saveFlowConfigLocal();
+    if (nextPatch.muted === true) {
+      stopAllAlertAudio("pomodoro-mute");
+    }
     await syncFlowConfigToBackend();
+  }
+
+  async function toggleMute() {
+    const nextMuted = !flowConfig.value.muted;
+    await updateFlowConfig({ muted: nextMuted });
+  }
+
+  async function setOverlayMode(mode: PomodoroOverlayMode) {
+    await updateFlowConfig({ overlay_mode: mode, fullscreen_overlay: mode !== "off" });
   }
 
   async function refresh() {
@@ -142,12 +179,35 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
     } catch {}
   }
 
+  async function refreshConfig() {
+    try {
+      const next = await invoke<PomodoroFlowConfig | null>("pomodoro_get_config");
+      if (next && typeof next === "object") {
+        flowConfig.value = normalizeFlowConfig(next);
+        saveFlowConfigLocal();
+      }
+    } catch {}
+  }
+
   async function init() {
     if (initialized.value) return;
     initialized.value = true;
     loadSavedDurations();
     loadSavedFlowConfig();
-    await syncFlowConfigToBackend();
+
+    let isMainWindow = true;
+    try {
+      isMainWindow = getCurrentWindow().label === "main";
+    } catch {
+      isMainWindow = true;
+    }
+
+    // Main window pushes persisted user config to Rust; secondary overlay reads live config from Rust
+    if (isMainWindow) {
+      await syncFlowConfigToBackend();
+    } else {
+      await refreshConfig();
+    }
     await refresh();
 
     try {
@@ -172,6 +232,15 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
           }
         },
       );
+      unlistenConfigChanged = await listen<PomodoroFlowConfig>(
+        POMODORO_CONFIG_CHANGED_EVENT,
+        ({ payload }) => {
+          if (payload && typeof payload === "object") {
+            flowConfig.value = normalizeFlowConfig(payload);
+            saveFlowConfigLocal();
+          }
+        },
+      );
     } catch {}
   }
 
@@ -180,20 +249,23 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
     unlistenWorkEnd?.();
     unlistenBreakEnd?.();
     unlistenStateChanged?.();
+    unlistenConfigChanged?.();
     unlistenTick = undefined;
     unlistenWorkEnd = undefined;
     unlistenBreakEnd = undefined;
     unlistenStateChanged = undefined;
+    unlistenConfigChanged = undefined;
     initialized.value = false;
   }
 
   async function start(options?: { playCue?: boolean }) {
     const shouldPlayFocusCue =
-      options?.playCue ??
-      (!state.value.is_running &&
-        !state.value.is_break &&
-        state.value.remaining_seconds === state.value.work_duration &&
-        state.value.pending_transition !== "break-end");
+      !flowConfig.value.muted &&
+      (options?.playCue ??
+        (!state.value.is_running &&
+          !state.value.is_break &&
+          state.value.remaining_seconds === state.value.work_duration &&
+          state.value.pending_transition !== "break-end"));
 
     stopAllAlertAudio("pomodoro-start");
     if (shouldPlayFocusCue) {
@@ -268,9 +340,9 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
     } catch {}
   }
 
-  async function showOverlay() {
+  async function showOverlay(mode?: "fullscreen" | "mini") {
     try {
-      await invoke("pomodoro_show_overlay");
+      await invoke("pomodoro_show_overlay", mode ? { mode } : {});
     } catch {}
   }
 
@@ -315,6 +387,7 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
     init,
     dispose,
     refresh,
+    refreshConfig,
     start,
     pause,
     toggle,
@@ -327,5 +400,7 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
     resetRounds,
     setDuration,
     updateFlowConfig,
+    toggleMute,
+    setOverlayMode,
   };
 });

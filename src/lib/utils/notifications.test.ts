@@ -154,6 +154,30 @@ describe("notifications", () => {
     expect(playAlertChime).toHaveBeenCalledWith({ type: "preset", id: "gentle-bell" }, 0.65);
   });
 
+  it("pomodoro mute silences pomodoro events without muting alarms", () => {
+    vi.mocked(playAlertChime).mockClear();
+    vi.mocked(startLoopingAlert).mockClear();
+    vi.mocked(stopAllAlertAudio).mockClear();
+
+    eventHandlers["pomodoro-config-changed"]?.forEach((h) => h({ payload: { muted: true } }));
+    expect(stopAllAlertAudio).toHaveBeenCalledWith("pomodoro-mute");
+
+    eventHandlers["pomodoro-work-end"]?.forEach((h) => h({ payload: 99 }));
+    eventHandlers["pomodoro-break-end"]?.forEach((h) => h({ payload: 99 }));
+    eventHandlers["pomodoro-periodic-reminder"]?.forEach((h) => h({ payload: "work-end" }));
+    eventHandlers["pomodoro-play-focus-cue"]?.forEach((h) => h({ payload: undefined }));
+    expect(playAlertChime).not.toHaveBeenCalled();
+
+    // Alarms must still ring when Pomodoro is muted
+    eventHandlers["alarm-triggered"]?.forEach((h) =>
+      h({ payload: { id: "mute-alarm-test", time: "08:30", label: "开会", repeat: "none", active: true, created_at: "" } })
+    );
+    expect(startLoopingAlert).toHaveBeenCalled();
+
+    // Reset mute state for any subsequent tests
+    eventHandlers["pomodoro-config-changed"]?.forEach((h) => h({ payload: { muted: false } }));
+  });
+
   it("alarm-triggered fires alarm with looping sound + snooze", () => {
     vi.mocked(sendNotification).mockClear();
     vi.mocked(startLoopingAlert).mockClear();

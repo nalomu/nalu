@@ -86,8 +86,12 @@ export interface Alarm {
   created_at: string;
 }
 
+export type PomodoroOverlayMode = 'fullscreen' | 'mini' | 'off';
+
 export interface PomodoroFlowConfig {
   fullscreen_overlay: boolean;
+  overlay_mode: PomodoroOverlayMode;
+  muted: boolean;
   keep_overlay_during_break: boolean;
   auto_start_work: boolean;
   auto_start_work_delay: number;

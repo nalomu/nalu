@@ -20,17 +20,32 @@ import {
 import { showAlert, dismissAlert } from "$lib/stores/alertStore";
 import { type SoundChoice, useSettingsStore } from "$lib/stores/settingsStore";
 import { POMODORO_STATE_CHANGED_EVENT } from "$lib/utils/pomodoroEvents";
-import type { PomodoroState, Task } from "$lib/types";
+import type { PomodoroFlowConfig, PomodoroState, Task } from "$lib/types";
 
 let initialized = false;
 const notificationWindowId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 const POMODORO_EVENT_CLAIM_PREFIX = "nalu-pomodoro-event-claim:";
+const POMODORO_FLOW_CONFIG_KEY = "nalu-pomodoro-flow-config";
 const POMODORO_EVENT_CLAIM_TTL_MS = 8_000;
 const notifiedScheduleTaskIds = new Set<string>();
 
 // Guard against duplicate alarm fires (e.g. queued events from hidden webview)
 let activeAlarmId: string | null = null;
 let pomodoroAlertOpen = false;
+let pomodoroMutedOverride: boolean | null = null;
+
+function isPomodoroMuted(): boolean {
+  if (pomodoroMutedOverride !== null) return pomodoroMutedOverride;
+  if (typeof window === "undefined") return false;
+  try {
+    const raw = window.localStorage.getItem(POMODORO_FLOW_CONFIG_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as Partial<PomodoroFlowConfig>;
+    return Boolean(parsed.muted);
+  } catch {
+    return false;
+  }
+}
 
 interface AlarmPayload {
   id: string;
@@ -139,7 +154,9 @@ function showPomodoroEndAlert(options: {
   const settings = useSettingsStore();
   stopAllAlertAudio("pomodoro-end");
   sendNotification({ title: "番茄钟", body: options.notificationBody, silent: true });
-  playAlertChime(settings.soundSettings[options.soundTarget], settings.soundSettings.volume);
+  if (!isPomodoroMuted()) {
+    playAlertChime(settings.soundSettings[options.soundTarget], settings.soundSettings.volume);
+  }
   pomodoroAlertOpen = true;
   showAlert({
     title: options.title,
@@ -233,6 +250,16 @@ export async function initGlobalNotifications() {
     });
   });
 
+  // ── Pomodoro: sync mute flag immediately when updated from any window ──
+  await listen<PomodoroFlowConfig>("pomodoro-config-changed", ({ payload }) => {
+    if (payload && typeof payload === "object" && typeof payload.muted === "boolean") {
+      pomodoroMutedOverride = payload.muted;
+      if (payload.muted) {
+        stopAllAlertAudio("pomodoro-mute");
+      }
+    }
+  });
+
   // ── Pomodoro: periodic reminder while user hasn't responded ──
   await listen<string>("pomodoro-periodic-reminder", ({ payload }) => {
     if (activeAlarmId) return;
@@ -244,7 +271,9 @@ export async function initGlobalNotifications() {
       body: isBreakEnd ? "休息已结束，记得开始下一轮专注。" : "专注时段已结束，记得休息一下。",
       silent: true,
     });
-    playAlertChime(settings.soundSettings[target], settings.soundSettings.volume);
+    if (!isPomodoroMuted()) {
+      playAlertChime(settings.soundSettings[target], settings.soundSettings.volume);
+    }
   });
 
   // ── Pomodoro: auto-start work after break-end timeout ──
@@ -262,7 +291,7 @@ export async function initGlobalNotifications() {
 
   // ── Pomodoro: secondary overlay requesting focus-enter cue from main webview ──
   await listen("pomodoro-play-focus-cue", () => {
-    if (activeAlarmId) return;
+    if (activeAlarmId || isPomodoroMuted()) return;
     const settings = useSettingsStore();
     stopAllAlertAudio("pomodoro-start");
     playAlertChime(settings.soundSettings.pomodoroStart, settings.soundSettings.volume);

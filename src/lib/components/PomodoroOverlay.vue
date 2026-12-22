@@ -1,12 +1,31 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { useRoute } from "vue-router";
 import { storeToRefs } from "pinia";
 import { invoke } from "@tauri-apps/api/core";
-import { Coffee, EyeOff, Pause, Play, Plus, SkipForward, Sparkles, Timer, X } from "lucide-vue-next";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import {
+  Coffee,
+  EyeOff,
+  GripHorizontal,
+  Maximize2,
+  Minimize2,
+  Pause,
+  Play,
+  Plus,
+  RotateCcw,
+  SkipForward,
+  Sparkles,
+  Timer,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-vue-next";
 import { useI18n } from "$lib/i18n";
-import { usePomodoroStore } from "$lib/stores/pomodoroStore";
+import { POMODORO_OVERLAY_MODE_EVENT, usePomodoroStore } from "$lib/stores/pomodoroStore";
 import { stopAllAlertAudio } from "$lib/utils/alertSound";
 
+const route = useRoute();
 const { t } = useI18n();
 const pomodoroStore = usePomodoroStore();
 const {
@@ -14,15 +33,31 @@ const {
   flowConfig,
   formattedTime,
   progress,
+  progressPercent,
   formattedWaitingTime,
 } = storeToRefs(pomodoroStore);
 
-const mode = computed<"work-end" | "break-running" | "break-end" | "preview">(() => {
+const explicitDisplayMode = ref<"fullscreen" | "mini" | null>(
+  route.query.mode === "mini"
+    ? "mini"
+    : route.query.mode === "fullscreen"
+      ? "fullscreen"
+      : null,
+);
+let unlistenOverlayMode: UnlistenFn | undefined;
+
+const isMini = computed(() => {
+  if (explicitDisplayMode.value) return explicitDisplayMode.value === "mini";
+  return flowConfig.value.overlay_mode === "mini";
+});
+
+const mode = computed<"work-end" | "break-running" | "break-end" | "focus-active" | "preview">(() => {
   if (timerState.value.pending_transition === "work-end") return "work-end";
   if (timerState.value.pending_transition === "break-end") return "break-end";
   if (timerState.value.is_break && (timerState.value.is_running || timerState.value.remaining_seconds > 0)) {
     return "break-running";
   }
+  if (isMini.value || timerState.value.is_running) return "focus-active";
   return "preview";
 });
 
@@ -43,6 +78,41 @@ const autoStartPercent = computed(() => {
   return Math.min(100, Math.max(0, (remaining / total) * 100));
 });
 
+const miniPhaseTitle = computed(() => {
+  if (mode.value === "work-end") {
+    return timerState.value.is_long_break ? t("pomodoro.longBreakReady") : t("pomodoro.workEndBadge");
+  }
+  if (mode.value === "break-end") return t("pomodoro.breakEndBadge");
+  if (mode.value === "break-running") {
+    return timerState.value.is_long_break ? t("pomodoro.longBreak") : t("pomodoro.breakInProgress");
+  }
+  return timerState.value.is_running ? t("pomodoro.focus") : `${t("pomodoro.focus")} · ${t("pomodoro.paused")}`;
+});
+
+const miniSubtitle = computed(() => {
+  if (mode.value === "work-end") {
+    return (timerState.value.waiting_seconds ?? 0) >= 5
+      ? `${t("pomodoro.waitingElapsed")} ${formattedWaitingTime.value}`
+      : t("pomodoro.workDone");
+  }
+  if (mode.value === "break-end") {
+    if (timerState.value.auto_start_countdown != null) {
+      return t("pomodoro.autoStartFocusShort").replace("{seconds}", String(timerState.value.auto_start_countdown));
+    }
+    return t("pomodoro.breakDone");
+  }
+  if (mode.value === "break-running") return t("pomodoro.breatheCue");
+  return `${t("pomodoro.completedRounds")} ${timerState.value.completed_count} · ${progressPercent.value}%`;
+});
+
+const miniBarPercent = computed(() => {
+  if (mode.value === "break-end" && timerState.value.auto_start_countdown != null) {
+    return autoStartPercent.value;
+  }
+  if (mode.value === "work-end") return 100;
+  return Math.round(progress.value * 100);
+});
+
 const ringRadius = 52;
 const ringCircumference = 2 * Math.PI * ringRadius;
 
@@ -53,6 +123,16 @@ async function closeOverlay() {
   } catch {
     window.close();
   }
+}
+
+async function switchOverlayDisplayMode(target: "fullscreen" | "mini") {
+  explicitDisplayMode.value = target;
+  await pomodoroStore.setOverlayMode(target);
+  await pomodoroStore.showOverlay(target);
+}
+
+async function handleToggleMute() {
+  await pomodoroStore.toggleMute();
 }
 
 async function handleStartBreak() {
@@ -73,7 +153,9 @@ async function handleSnooze(minutes: number) {
 async function handleSkipBreak() {
   stopAllAlertAudio("pomodoro-skip-break");
   await pomodoroStore.skip();
-  await closeOverlay();
+  if (!isMini.value) {
+    await closeOverlay();
+  }
 }
 
 async function handleSkipBreakAndStartFocus() {
@@ -101,7 +183,7 @@ function handleKeydown(event: KeyboardEvent) {
       void handleStartBreak();
     } else if (mode.value === "break-end") {
       void handleStartFocusNow();
-    } else if (mode.value === "break-running") {
+    } else if (mode.value === "break-running" || mode.value === "focus-active") {
       void pomodoroStore.toggle();
     }
   }
@@ -110,16 +192,255 @@ function handleKeydown(event: KeyboardEvent) {
 onMounted(async () => {
   await pomodoroStore.init();
   await pomodoroStore.refresh();
+  try {
+    unlistenOverlayMode = await listen<string>(POMODORO_OVERLAY_MODE_EVENT, ({ payload }) => {
+      if (payload === "mini" || payload === "fullscreen") {
+        explicitDisplayMode.value = payload;
+      }
+    });
+  } catch {}
   window.addEventListener("keydown", handleKeydown);
 });
 
 onBeforeUnmount(() => {
+  unlistenOverlayMode?.();
   window.removeEventListener("keydown", handleKeydown);
 });
 </script>
 
 <template>
+  <!-- ═══════════════════════════════════════════════════════════
+       MINI FLOATING HUD MODE (compact, draggable, non-intrusive)
+       ═══════════════════════════════════════════════════════════ -->
   <div
+    v-if="isMini"
+    class="fixed inset-0 flex flex-col justify-between overflow-hidden rounded-2xl border border-white/14 bg-slate-950/92 p-4 text-slate-50 shadow-2xl backdrop-blur-2xl select-none"
+  >
+    <!-- Subtle corner accent glow -->
+    <div
+      aria-hidden="true"
+      class="pointer-events-none absolute -right-10 -top-10 h-32 w-32 rounded-full blur-3xl transition-colors duration-700"
+      :class="isRelaxTone ? 'bg-emerald-500/28' : 'bg-violet-500/28'"
+    />
+
+    <!-- Draggable Top Bar -->
+    <header
+      data-tauri-drag-region
+      class="relative z-10 flex items-center justify-between gap-2 cursor-move"
+    >
+      <div data-tauri-drag-region class="flex min-w-0 items-center gap-2">
+        <GripHorizontal class="h-3.5 w-3.5 shrink-0 text-slate-500" />
+        <span
+          class="h-2 w-2 shrink-0 rounded-full"
+          :class="[
+            isRelaxTone ? 'bg-emerald-400' : 'bg-violet-400',
+            timerState.is_running || timerState.pending_transition ? 'animate-pulse' : '',
+          ]"
+        />
+        <span class="truncate text-xs font-semibold text-slate-100">{{ miniPhaseTitle }}</span>
+      </div>
+
+      <div data-tauri-drag-region="false" class="flex shrink-0 items-center gap-1">
+        <!-- One-click mute -->
+        <button
+          type="button"
+          class="flex h-7 w-7 items-center justify-center rounded-lg border transition-colors"
+          :class="
+            flowConfig.muted
+              ? 'border-amber-400/35 bg-amber-400/15 text-amber-300 hover:bg-amber-400/25'
+              : 'border-white/10 bg-white/6 text-slate-300 hover:bg-white/14 hover:text-white'
+          "
+          :title="flowConfig.muted ? t('pomodoro.unmute') : t('pomodoro.mute')"
+          :aria-label="flowConfig.muted ? t('pomodoro.unmute') : t('pomodoro.mute')"
+          @click="handleToggleMute"
+        >
+          <VolumeX v-if="flowConfig.muted" class="h-3.5 w-3.5" />
+          <Volume2 v-else class="h-3.5 w-3.5" />
+        </button>
+
+        <!-- Expand to fullscreen -->
+        <button
+          type="button"
+          class="flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/6 text-slate-300 transition-colors hover:bg-white/14 hover:text-white"
+          :title="t('pomodoro.switchToFullscreen')"
+          :aria-label="t('pomodoro.switchToFullscreen')"
+          @click="switchOverlayDisplayMode('fullscreen')"
+        >
+          <Maximize2 class="h-3.5 w-3.5" />
+        </button>
+
+        <!-- Manual close -->
+        <button
+          type="button"
+          class="flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/6 text-slate-300 transition-colors hover:bg-white/14 hover:text-white"
+          :title="`${t('pomodoro.closeOverlay')} (Esc)`"
+          :aria-label="t('pomodoro.closeOverlay')"
+          @click="closeOverlay"
+        >
+          <X class="h-3.5 w-3.5" />
+        </button>
+      </div>
+    </header>
+
+    <!-- Center Timer & Progress -->
+    <div class="relative z-10 my-2">
+      <div class="flex items-baseline justify-between gap-3">
+        <span
+          class="font-mono text-4xl font-bold leading-none tracking-tight tabular-nums"
+          :class="isRelaxTone ? 'text-emerald-200' : 'text-white'"
+        >
+          {{ formattedTime }}
+        </span>
+        <div class="flex items-center gap-1" :title="t('pomodoro.completedRounds')">
+          <span
+            v-for="dot in 4"
+            :key="dot"
+            class="h-1.5 w-3 rounded-full transition-colors"
+            :class="
+              dot <= activeCycleDots
+                ? isRelaxTone
+                  ? 'bg-emerald-400'
+                  : 'bg-violet-400'
+                : 'bg-white/15'
+            "
+          />
+        </div>
+      </div>
+
+      <p class="mt-1.5 truncate text-[11px] text-slate-400">{{ miniSubtitle }}</p>
+
+      <div class="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+        <div
+          class="h-full rounded-full transition-[width] duration-500 ease-linear"
+          :class="
+            isRelaxTone
+              ? 'bg-gradient-to-r from-emerald-400 to-teal-400'
+              : 'bg-gradient-to-r from-violet-400 to-indigo-400'
+          "
+          :style="{ width: `${miniBarPercent}%` }"
+        />
+      </div>
+    </div>
+
+    <!-- Compact Actions -->
+    <footer class="relative z-10 flex items-center gap-2">
+      <!-- work-end -->
+      <template v-if="mode === 'work-end'">
+        <button
+          type="button"
+          class="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 px-3 text-xs font-semibold text-slate-950 transition-all hover:brightness-105 active:scale-[0.98]"
+          @click="handleStartBreak"
+        >
+          <Coffee class="h-3.5 w-3.5" />
+          <span>{{ t("pomodoro.startBreak") }}</span>
+        </button>
+        <button
+          type="button"
+          class="inline-flex h-8 items-center justify-center gap-1 rounded-xl border border-white/14 bg-white/8 px-2.5 text-xs font-medium text-slate-100 hover:bg-white/14"
+          @click="handleSnooze(5)"
+        >
+          <Plus class="h-3 w-3" />
+          <span>5m</span>
+        </button>
+        <button
+          type="button"
+          class="inline-flex h-8 items-center justify-center rounded-xl px-2 text-xs text-slate-400 hover:bg-white/8 hover:text-white"
+          :title="t('pomodoro.skipBreak')"
+          @click="handleSkipBreak"
+        >
+          <SkipForward class="h-3.5 w-3.5" />
+        </button>
+      </template>
+
+      <!-- break-running -->
+      <template v-else-if="mode === 'break-running'">
+        <button
+          type="button"
+          class="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/14 bg-white/10 px-3 text-xs font-medium text-white hover:bg-white/16"
+          @click="pomodoroStore.toggle()"
+        >
+          <Pause v-if="timerState.is_running" class="h-3.5 w-3.5" />
+          <Play v-else class="h-3.5 w-3.5" />
+          <span>{{ timerState.is_running ? t("pomodoro.pause") : t("pomodoro.start") }}</span>
+        </button>
+        <button
+          type="button"
+          class="inline-flex h-8 items-center justify-center gap-1 rounded-xl border border-white/10 bg-white/6 px-2.5 text-xs text-slate-200 hover:bg-white/12"
+          @click="handleSkipBreakAndStartFocus"
+        >
+          <SkipForward class="h-3.5 w-3.5" />
+          <span>{{ t("pomodoro.focus") }}</span>
+        </button>
+      </template>
+
+      <!-- break-end -->
+      <template v-else-if="mode === 'break-end'">
+        <button
+          type="button"
+          class="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-500 to-indigo-500 px-3 text-xs font-semibold text-white transition-all hover:brightness-110 active:scale-[0.98]"
+          @click="handleStartFocusNow"
+        >
+          <Play class="h-3.5 w-3.5 fill-current" />
+          <span>{{ t("pomodoro.startFocusNow") }}</span>
+        </button>
+        <button
+          type="button"
+          class="inline-flex h-8 items-center justify-center gap-1 rounded-xl border border-white/14 bg-white/8 px-2.5 text-xs font-medium text-slate-100 hover:bg-white/14"
+          @click="handleSnooze(5)"
+        >
+          <Plus class="h-3 w-3" />
+          <span>5m</span>
+        </button>
+        <button
+          type="button"
+          class="inline-flex h-8 items-center justify-center rounded-xl px-2.5 text-xs text-slate-400 hover:bg-white/8 hover:text-white"
+          @click="handleDismissAutoStart"
+        >
+          {{ t("pomodoro.pauseForNow") }}
+        </button>
+      </template>
+
+      <!-- focus-active / idle floating timer -->
+      <template v-else>
+        <button
+          type="button"
+          class="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-all active:scale-[0.98]"
+          :class="
+            timerState.is_running
+              ? 'border border-white/14 bg-white/10 text-white hover:bg-white/16'
+              : 'bg-gradient-to-r from-violet-500 to-indigo-500 text-white hover:brightness-110'
+          "
+          @click="pomodoroStore.toggle()"
+        >
+          <Pause v-if="timerState.is_running" class="h-3.5 w-3.5" />
+          <Play v-else class="h-3.5 w-3.5 fill-current" />
+          <span>{{ timerState.is_running ? t("pomodoro.pause") : t("pomodoro.start") }}</span>
+        </button>
+        <button
+          type="button"
+          class="flex h-8 w-8 items-center justify-center rounded-xl border border-white/10 bg-white/6 text-slate-300 hover:bg-white/14 hover:text-white"
+          :title="t('pomodoro.reset')"
+          @click="pomodoroStore.reset()"
+        >
+          <RotateCcw class="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          class="flex h-8 w-8 items-center justify-center rounded-xl border border-white/10 bg-white/6 text-slate-300 hover:bg-white/14 hover:text-white"
+          :title="t('pomodoro.skip')"
+          @click="pomodoroStore.skip()"
+        >
+          <SkipForward class="h-3.5 w-3.5" />
+        </button>
+      </template>
+    </footer>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════
+       FULLSCREEN BREATHING OVERLAY MODE (non-locking)
+       ═══════════════════════════════════════════════════════════ -->
+  <div
+    v-else
     class="fixed inset-0 flex flex-col justify-between overflow-hidden bg-slate-950/86 text-slate-50 backdrop-blur-2xl select-none"
   >
     <!-- Ambient breathing background glow -->
@@ -133,8 +454,8 @@ onBeforeUnmount(() => {
       class="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top,rgba(255,255,255,0.06),transparent_55%)]"
     />
 
-    <!-- Top bar: status badge + always-available manual close button -->
-    <header class="relative z-10 flex items-center justify-between px-8 py-6">
+    <!-- Top bar: status badge + mute + switch to mini + manual close -->
+    <header class="relative z-10 flex items-center justify-between gap-3 px-8 py-6">
       <div class="flex items-center gap-3">
         <span
           class="inline-flex items-center gap-2 rounded-full border border-white/12 bg-white/6 px-3.5 py-1.5 text-xs font-medium text-slate-200 backdrop-blur-md"
@@ -162,15 +483,44 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <button
-        type="button"
-        class="inline-flex items-center gap-2 rounded-full border border-white/14 bg-white/8 px-4 py-2 text-xs font-medium text-slate-200 transition-all hover:border-white/28 hover:bg-white/14 hover:text-white active:scale-[0.98]"
-        @click="closeOverlay"
-      >
-        <X class="h-3.5 w-3.5" />
-        <span>{{ t("pomodoro.closeOverlay") }}</span>
-        <kbd class="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">Esc</kbd>
-      </button>
+      <div class="flex items-center gap-2">
+        <!-- One-click mute -->
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-medium transition-all active:scale-[0.98]"
+          :class="
+            flowConfig.muted
+              ? 'border-amber-400/35 bg-amber-400/15 text-amber-200 hover:bg-amber-400/24'
+              : 'border-white/14 bg-white/8 text-slate-200 hover:border-white/28 hover:bg-white/14 hover:text-white'
+          "
+          @click="handleToggleMute"
+        >
+          <VolumeX v-if="flowConfig.muted" class="h-3.5 w-3.5" />
+          <Volume2 v-else class="h-3.5 w-3.5" />
+          <span>{{ flowConfig.muted ? t("pomodoro.muted") : t("pomodoro.mute") }}</span>
+        </button>
+
+        <!-- Switch to mini window -->
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-full border border-white/14 bg-white/8 px-3.5 py-2 text-xs font-medium text-slate-200 transition-all hover:border-white/28 hover:bg-white/14 hover:text-white active:scale-[0.98]"
+          @click="switchOverlayDisplayMode('mini')"
+        >
+          <Minimize2 class="h-3.5 w-3.5" />
+          <span>{{ t("pomodoro.switchToMini") }}</span>
+        </button>
+
+        <!-- Manual close -->
+        <button
+          type="button"
+          class="inline-flex items-center gap-2 rounded-full border border-white/14 bg-white/8 px-4 py-2 text-xs font-medium text-slate-200 transition-all hover:border-white/28 hover:bg-white/14 hover:text-white active:scale-[0.98]"
+          @click="closeOverlay"
+        >
+          <X class="h-3.5 w-3.5" />
+          <span>{{ t("pomodoro.closeOverlay") }}</span>
+          <kbd class="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">Esc</kbd>
+        </button>
+      </div>
     </header>
 
     <!-- Center Stage -->
@@ -394,19 +744,36 @@ onBeforeUnmount(() => {
         </div>
       </template>
 
-      <!-- MODE 4: Preview / Active Focus quick peek -->
+      <!-- MODE 4: Focus Active / Preview -->
       <template v-else>
         <div class="mb-4 inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/8 px-3.5 py-1 text-xs font-medium text-slate-200">
           <Timer class="h-3.5 w-3.5 text-violet-300" />
-          <span>{{ t("pomodoro.overlayPreviewTitle") }}</span>
+          <span>{{ timerState.is_running ? t("pomodoro.focus") : t("pomodoro.overlayPreviewTitle") }}</span>
         </div>
-        <h1 class="text-3xl font-bold tracking-tight text-white">
+        <h1 class="font-mono text-6xl font-bold tracking-tight tabular-nums text-white">
           {{ formattedTime }}
         </h1>
         <p class="mt-3 max-w-md text-sm leading-relaxed text-slate-300">
-          {{ t("pomodoro.overlayPreviewDesc") }}
+          {{ timerState.is_running ? t("pomodoro.focusDesc") : t("pomodoro.overlayPreviewDesc") }}
         </p>
-        <div class="mt-8 flex items-center justify-center gap-3">
+        <div class="mt-8 flex flex-wrap items-center justify-center gap-3">
+          <button
+            v-if="timerState.is_running"
+            type="button"
+            class="inline-flex h-11 items-center justify-center gap-2 rounded-2xl border border-white/16 bg-white/10 px-5 text-sm font-medium text-white transition-all hover:bg-white/16"
+            @click="pomodoroStore.pause()"
+          >
+            <Pause class="h-4 w-4" />
+            <span>{{ t("pomodoro.pause") }}</span>
+          </button>
+          <button
+            type="button"
+            class="inline-flex h-11 items-center justify-center gap-2 rounded-2xl border border-white/14 bg-white/8 px-5 text-sm font-medium text-slate-100 transition-all hover:bg-white/14"
+            @click="switchOverlayDisplayMode('mini')"
+          >
+            <Minimize2 class="h-4 w-4" />
+            <span>{{ t("pomodoro.switchToMini") }}</span>
+          </button>
           <button
             type="button"
             class="inline-flex h-11 items-center justify-center gap-2 rounded-2xl bg-white/12 px-6 text-sm font-medium text-white transition-all hover:bg-white/18"

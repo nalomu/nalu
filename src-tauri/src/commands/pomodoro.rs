@@ -20,10 +20,18 @@ fn default_long_break_duration() -> u32 {
     900
 }
 
+fn default_overlay_mode() -> String {
+    "fullscreen".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PomodoroFlowConfig {
     #[serde(default = "default_true")]
     pub fullscreen_overlay: bool,
+    #[serde(default = "default_overlay_mode")]
+    pub overlay_mode: String, // "fullscreen" | "mini" | "off"
+    #[serde(default)]
+    pub muted: bool,
     #[serde(default = "default_true")]
     pub keep_overlay_during_break: bool,
     #[serde(default = "default_true")]
@@ -46,6 +54,8 @@ impl Default for PomodoroFlowConfig {
     fn default() -> Self {
         Self {
             fullscreen_overlay: true,
+            overlay_mode: default_overlay_mode(),
+            muted: false,
             keep_overlay_during_break: true,
             auto_start_work: true,
             auto_start_work_delay: 10,
@@ -60,10 +70,29 @@ impl Default for PomodoroFlowConfig {
 
 impl PomodoroFlowConfig {
     fn sanitized(mut self) -> Self {
+        self.overlay_mode = match self.overlay_mode.as_str() {
+            "fullscreen" | "mini" | "off" => self.overlay_mode,
+            _ => {
+                if self.fullscreen_overlay {
+                    "fullscreen".to_string()
+                } else {
+                    "off".to_string()
+                }
+            }
+        };
+        self.fullscreen_overlay = self.overlay_mode != "off";
         self.auto_start_work_delay = self.auto_start_work_delay.clamp(3, 120);
         self.periodic_reminder_interval = self.periodic_reminder_interval.clamp(15, 600);
         self.long_break_duration = self.long_break_duration.clamp(300, 3600);
         self
+    }
+
+    fn overlay_enabled(&self) -> bool {
+        self.overlay_mode != "off"
+    }
+
+    fn is_mini_overlay(&self) -> bool {
+        self.overlay_mode == "mini"
     }
 }
 
@@ -103,8 +132,18 @@ static TIMER_TASK: std::sync::LazyLock<Mutex<Option<tauri::async_runtime::JoinHa
     std::sync::LazyLock::new(|| Mutex::new(None));
 
 const POMODORO_STATE_CHANGED_EVENT: &str = "pomodoro-state-changed";
+const POMODORO_CONFIG_CHANGED_EVENT: &str = "pomodoro-config-changed";
+const POMODORO_OVERLAY_MODE_EVENT: &str = "pomodoro-overlay-mode";
 const POMODORO_OVERLAY_LABEL: &str = "pomodoro-overlay";
 const MAX_PERIODIC_REMINDERS: u32 = 10;
+#[cfg(desktop)]
+const MINI_OVERLAY_WIDTH: f64 = 368.0;
+#[cfg(desktop)]
+const MINI_OVERLAY_HEIGHT: f64 = 220.0;
+#[cfg(desktop)]
+const MINI_OVERLAY_MARGIN_RIGHT: f64 = 24.0;
+#[cfg(desktop)]
+const MINI_OVERLAY_MARGIN_TOP: f64 = 48.0;
 
 fn current_config() -> PomodoroFlowConfig {
     FLOW_CONFIG.lock().map(|g| g.clone()).unwrap_or_default()
@@ -210,8 +249,11 @@ fn next_break_duration(state: &PomodoroState, config: &PomodoroFlowConfig) -> (u
     }
 }
 
+#[cfg(desktop)]
+static OVERLAY_ACTIVE_MINI: Mutex<Option<bool>> = Mutex::new(None);
+
 #[cfg(target_os = "macos")]
-fn configure_macos_overlay_window(win: &tauri::WebviewWindow) {
+fn configure_macos_overlay_window(win: &tauri::WebviewWindow, focus: bool) {
     use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior};
 
     let win_clone = win.clone();
@@ -230,7 +272,9 @@ fn configure_macos_overlay_window(win: &tauri::WebviewWindow) {
                 // yet remains non-locking and easily dismissible with Esc or close button.
                 window.setLevel(25);
                 window.orderFrontRegardless();
-                window.makeKeyAndOrderFront(None);
+                if focus {
+                    window.makeKeyAndOrderFront(None);
+                }
             }
         }
     }) {
@@ -251,7 +295,51 @@ struct OverlayBounds {
 }
 
 #[cfg(desktop)]
-fn resolve_overlay_bounds(app: &AppHandle) -> OverlayBounds {
+fn compute_overlay_bounds_for_rect(
+    phys_x: i32,
+    phys_y: i32,
+    phys_w: u32,
+    phys_h: u32,
+    scale: f64,
+    mini: bool,
+) -> OverlayBounds {
+    let scale = scale.max(1.0);
+    let screen_x = phys_x as f64 / scale;
+    let screen_y = phys_y as f64 / scale;
+    let screen_w = phys_w as f64 / scale;
+    let screen_h = phys_h as f64 / scale;
+
+    if mini {
+        let logical_w = MINI_OVERLAY_WIDTH.min((screen_w - 32.0).max(280.0));
+        let logical_h = MINI_OVERLAY_HEIGHT.min((screen_h - 64.0).max(180.0));
+        let logical_x = screen_x + (screen_w - logical_w - MINI_OVERLAY_MARGIN_RIGHT).max(16.0);
+        let logical_y = screen_y + MINI_OVERLAY_MARGIN_TOP;
+        OverlayBounds {
+            phys_x: (logical_x * scale).round() as i32,
+            phys_y: (logical_y * scale).round() as i32,
+            phys_w: (logical_w * scale).round() as u32,
+            phys_h: (logical_h * scale).round() as u32,
+            logical_x,
+            logical_y,
+            logical_w,
+            logical_h,
+        }
+    } else {
+        OverlayBounds {
+            phys_x,
+            phys_y,
+            phys_w,
+            phys_h,
+            logical_x: screen_x,
+            logical_y: screen_y,
+            logical_w: screen_w,
+            logical_h: screen_h,
+        }
+    }
+}
+
+#[cfg(desktop)]
+fn resolve_overlay_bounds(app: &AppHandle, mini: bool) -> OverlayBounds {
     // Prefer the monitor containing the main window if available, otherwise primary monitor
     let monitor = app
         .get_webview_window("main")
@@ -259,49 +347,71 @@ fn resolve_overlay_bounds(app: &AppHandle) -> OverlayBounds {
         .or_else(|| app.primary_monitor().ok().flatten());
 
     if let Some(m) = monitor {
-        let scale = m.scale_factor().max(1.0);
-        let phys_x = m.position().x;
-        let phys_y = m.position().y;
-        let phys_w = m.size().width;
-        let phys_h = m.size().height;
-        OverlayBounds {
-            phys_x,
-            phys_y,
-            phys_w,
-            phys_h,
-            logical_x: phys_x as f64 / scale,
-            logical_y: phys_y as f64 / scale,
-            logical_w: phys_w as f64 / scale,
-            logical_h: phys_h as f64 / scale,
-        }
+        compute_overlay_bounds_for_rect(
+            m.position().x,
+            m.position().y,
+            m.size().width,
+            m.size().height,
+            m.scale_factor(),
+            mini,
+        )
     } else {
-        OverlayBounds {
-            phys_x: 0,
-            phys_y: 0,
-            phys_w: 1440,
-            phys_h: 900,
-            logical_x: 0.0,
-            logical_y: 0.0,
-            logical_w: 1440.0,
-            logical_h: 900.0,
-        }
+        compute_overlay_bounds_for_rect(0, 0, 1440, 900, 1.0, mini)
     }
 }
 
 #[cfg(desktop)]
-pub fn show_pomodoro_overlay_impl(app: &AppHandle) -> Result<(), String> {
-    let bounds = resolve_overlay_bounds(app);
+fn is_overlay_currently_mini(app: &AppHandle) -> bool {
+    let visible = app
+        .get_webview_window(POMODORO_OVERLAY_LABEL)
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    visible
+        && OVERLAY_ACTIVE_MINI
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .unwrap_or(false)
+}
+
+#[cfg(not(desktop))]
+fn is_overlay_currently_mini(_app: &AppHandle) -> bool {
+    false
+}
+
+#[cfg(desktop)]
+pub fn show_pomodoro_overlay_impl(app: &AppHandle, mini: bool, focus: bool) -> Result<(), String> {
+    let bounds = resolve_overlay_bounds(app, mini);
+    let mode_label = if mini { "mini" } else { "fullscreen" };
 
     if let Some(existing) = app.get_webview_window(POMODORO_OVERLAY_LABEL) {
+        let was_visible = existing.is_visible().unwrap_or(false);
+        let prev_mini = OVERLAY_ACTIVE_MINI.lock().ok().and_then(|g| *g);
+        let mode_changed = prev_mini != Some(mini);
+
         let _ = existing.unminimize();
-        let _ = existing.set_position(tauri::PhysicalPosition::new(bounds.phys_x, bounds.phys_y));
-        let _ = existing.set_size(tauri::PhysicalSize::new(bounds.phys_w, bounds.phys_h));
+        // Preserve user's dragged position when mini card is already visible in mini mode
+        if !was_visible || mode_changed || !mini {
+            let _ =
+                existing.set_position(tauri::PhysicalPosition::new(bounds.phys_x, bounds.phys_y));
+            let _ = existing.set_size(tauri::PhysicalSize::new(bounds.phys_w, bounds.phys_h));
+        }
         let _ = existing.set_skip_taskbar(true);
         let _ = existing.set_always_on_top(true);
         let _ = existing.show();
-        let _ = existing.set_focus();
+        if focus {
+            let _ = existing.set_focus();
+        }
         #[cfg(target_os = "macos")]
-        configure_macos_overlay_window(&existing);
+        configure_macos_overlay_window(&existing, focus);
+        if let Ok(mut g) = OVERLAY_ACTIVE_MINI.lock() {
+            *g = Some(mini);
+        }
+        let _ = app.emit_to(
+            POMODORO_OVERLAY_LABEL,
+            POMODORO_OVERLAY_MODE_EVENT,
+            mode_label,
+        );
         if let Ok(state) = POMODORO.lock() {
             let _ = app.emit_to(
                 POMODORO_OVERLAY_LABEL,
@@ -309,13 +419,19 @@ pub fn show_pomodoro_overlay_impl(app: &AppHandle) -> Result<(), String> {
                 state.clone(),
             );
         }
+        let _ = app.emit_to(
+            POMODORO_OVERLAY_LABEL,
+            POMODORO_CONFIG_CHANGED_EVENT,
+            current_config(),
+        );
         return Ok(());
     }
 
+    let url_path = format!("index.html#/pomodoro-overlay?mode={mode_label}");
     let win = tauri::WebviewWindowBuilder::new(
         app,
         POMODORO_OVERLAY_LABEL,
-        tauri::WebviewUrl::App("index.html#/pomodoro-overlay".into()),
+        tauri::WebviewUrl::App(url_path.into()),
     )
     .title("Nalu Pomodoro")
     .position(bounds.logical_x, bounds.logical_y)
@@ -337,19 +453,28 @@ pub fn show_pomodoro_overlay_impl(app: &AppHandle) -> Result<(), String> {
         }
     });
 
-    // Apply exact physical bounds after creation so Windows high-DPI / multi-monitor setups cover full screen accurately
+    // Apply exact physical bounds after creation so Windows high-DPI / multi-monitor setups match cleanly
     let _ = win.set_position(tauri::PhysicalPosition::new(bounds.phys_x, bounds.phys_y));
     let _ = win.set_size(tauri::PhysicalSize::new(bounds.phys_w, bounds.phys_h));
     let _ = win.show();
-    let _ = win.set_focus();
+    if focus {
+        let _ = win.set_focus();
+    }
     #[cfg(target_os = "macos")]
-    configure_macos_overlay_window(&win);
+    configure_macos_overlay_window(&win, focus);
+    if let Ok(mut g) = OVERLAY_ACTIVE_MINI.lock() {
+        *g = Some(mini);
+    }
 
     Ok(())
 }
 
 #[cfg(not(desktop))]
-pub fn show_pomodoro_overlay_impl(_app: &AppHandle) -> Result<(), String> {
+pub fn show_pomodoro_overlay_impl(
+    _app: &AppHandle,
+    _mini: bool,
+    _focus: bool,
+) -> Result<(), String> {
     Ok(())
 }
 
@@ -394,7 +519,8 @@ fn spawn_timer_loop(app: AppHandle) {
                             };
                             LoopAction::BreakEnded {
                                 state: state.clone(),
-                                show_overlay: config.fullscreen_overlay,
+                                show_overlay: config.overlay_enabled(),
+                                mini_overlay: config.is_mini_overlay(),
                                 keep_waiting_loop: config.auto_start_work
                                     || config.periodic_reminder_enabled,
                             }
@@ -409,7 +535,8 @@ fn spawn_timer_loop(app: AppHandle) {
                             state.auto_start_countdown = None;
                             LoopAction::WorkEnded {
                                 state: state.clone(),
-                                show_overlay: config.fullscreen_overlay,
+                                show_overlay: config.overlay_enabled(),
+                                mini_overlay: config.is_mini_overlay(),
                                 keep_waiting_loop: true,
                             }
                         }
@@ -471,12 +598,13 @@ fn spawn_timer_loop(app: AppHandle) {
                 LoopAction::WorkEnded {
                     state,
                     show_overlay,
+                    mini_overlay,
                     keep_waiting_loop,
                 } => {
                     emit_state(&app, &state);
                     let _ = app.emit_to("main", "pomodoro-work-end", state.completed_count);
                     if show_overlay {
-                        let _ = show_pomodoro_overlay_impl(&app);
+                        let _ = show_pomodoro_overlay_impl(&app, mini_overlay, !mini_overlay);
                     }
                     if !keep_waiting_loop {
                         break;
@@ -485,12 +613,13 @@ fn spawn_timer_loop(app: AppHandle) {
                 LoopAction::BreakEnded {
                     state,
                     show_overlay,
+                    mini_overlay,
                     keep_waiting_loop,
                 } => {
                     emit_state(&app, &state);
                     let _ = app.emit_to("main", "pomodoro-break-end", state.completed_count);
                     if show_overlay {
-                        let _ = show_pomodoro_overlay_impl(&app);
+                        let _ = show_pomodoro_overlay_impl(&app, mini_overlay, !mini_overlay);
                     }
                     if !keep_waiting_loop {
                         break;
@@ -506,7 +635,9 @@ fn spawn_timer_loop(app: AppHandle) {
                     }
                 }
                 LoopAction::AutoWorkStarted(state) => {
-                    hide_pomodoro_overlay_impl(&app);
+                    if !is_overlay_currently_mini(&app) {
+                        hide_pomodoro_overlay_impl(&app);
+                    }
                     emit_state(&app, &state);
                     let _ =
                         app.emit_to("main", "pomodoro-auto-work-started", state.completed_count);
@@ -524,11 +655,13 @@ enum LoopAction {
     WorkEnded {
         state: PomodoroState,
         show_overlay: bool,
+        mini_overlay: bool,
         keep_waiting_loop: bool,
     },
     BreakEnded {
         state: PomodoroState,
         show_overlay: bool,
+        mini_overlay: bool,
         keep_waiting_loop: bool,
     },
     WaitingUpdate {
@@ -559,6 +692,26 @@ pub fn pomodoro_set_config(
     {
         let mut guard = FLOW_CONFIG.lock().map_err(|e| e.to_string())?;
         *guard = clean.clone();
+    }
+    let _ = app.emit_to("main", POMODORO_CONFIG_CHANGED_EVENT, clean.clone());
+    let _ = app.emit_to(
+        POMODORO_OVERLAY_LABEL,
+        POMODORO_CONFIG_CHANGED_EVENT,
+        clean.clone(),
+    );
+    #[cfg(desktop)]
+    if let Some(existing) = app.get_webview_window(POMODORO_OVERLAY_LABEL)
+        && existing.is_visible().unwrap_or(false)
+    {
+        if !clean.overlay_enabled() {
+            hide_pomodoro_overlay_impl(&app);
+        } else {
+            let mini = clean.is_mini_overlay();
+            let prev_mini = OVERLAY_ACTIVE_MINI.lock().ok().and_then(|g| *g);
+            if prev_mini != Some(mini) {
+                let _ = show_pomodoro_overlay_impl(&app, mini, !mini);
+            }
+        }
     }
     if let Ok(state) = POMODORO.lock() {
         update_tray_countdown(&app, &state);
@@ -593,12 +746,13 @@ pub async fn pomodoro_start(app: AppHandle) -> Result<PomodoroState, String> {
     };
 
     if started_state.is_break {
-        if config.fullscreen_overlay && config.keep_overlay_during_break {
-            let _ = show_pomodoro_overlay_impl(&app);
-        } else {
+        if config.overlay_enabled() && config.keep_overlay_during_break {
+            let mini = config.is_mini_overlay();
+            let _ = show_pomodoro_overlay_impl(&app, mini, !mini);
+        } else if !is_overlay_currently_mini(&app) {
             hide_pomodoro_overlay_impl(&app);
         }
-    } else {
+    } else if !is_overlay_currently_mini(&app) {
         hide_pomodoro_overlay_impl(&app);
     }
 
@@ -636,7 +790,9 @@ pub fn pomodoro_reset(app: AppHandle) -> Result<PomodoroState, String> {
         guard.waiting_seconds = 0;
         guard.clone()
     };
-    hide_pomodoro_overlay_impl(&app);
+    if !is_overlay_currently_mini(&app) {
+        hide_pomodoro_overlay_impl(&app);
+    }
     emit_state(&app, &state);
     Ok(state)
 }
@@ -667,7 +823,7 @@ pub fn pomodoro_skip(app: AppHandle) -> Result<PomodoroState, String> {
     if !was_running {
         cancel_background_task();
     }
-    if !state.is_break || !state.is_running {
+    if (!state.is_break || !state.is_running) && !is_overlay_currently_mini(&app) {
         hide_pomodoro_overlay_impl(&app);
     }
     emit_state(&app, &state);
@@ -702,9 +858,10 @@ pub async fn pomodoro_snooze(app: AppHandle, minutes: u32) -> Result<PomodoroSta
         guard.clone()
     };
 
-    if state.is_break && config.fullscreen_overlay && config.keep_overlay_during_break {
-        let _ = show_pomodoro_overlay_impl(&app);
-    } else {
+    if state.is_break && config.overlay_enabled() && config.keep_overlay_during_break {
+        let mini = config.is_mini_overlay();
+        let _ = show_pomodoro_overlay_impl(&app, mini, !mini);
+    } else if !is_overlay_currently_mini(&app) {
         hide_pomodoro_overlay_impl(&app);
     }
 
@@ -724,14 +881,22 @@ pub fn pomodoro_dismiss_transition(app: AppHandle) -> Result<PomodoroState, Stri
         guard.waiting_seconds = 0;
         guard.clone()
     };
-    hide_pomodoro_overlay_impl(&app);
+    if !is_overlay_currently_mini(&app) {
+        hide_pomodoro_overlay_impl(&app);
+    }
     emit_state(&app, &state);
     Ok(state)
 }
 
 #[tauri::command]
-pub async fn pomodoro_show_overlay(app: AppHandle) -> Result<(), String> {
-    show_pomodoro_overlay_impl(&app)
+pub async fn pomodoro_show_overlay(app: AppHandle, mode: Option<String>) -> Result<(), String> {
+    let config = current_config();
+    let mini = match mode.as_deref() {
+        Some("mini") => true,
+        Some("fullscreen") => false,
+        _ => config.is_mini_overlay(),
+    };
+    show_pomodoro_overlay_impl(&app, mini, true)
 }
 
 #[tauri::command]
@@ -845,5 +1010,56 @@ mod tests {
         assert_eq!(cfg.auto_start_work_delay, 3);
         assert_eq!(cfg.periodic_reminder_interval, 15);
         assert_eq!(cfg.long_break_duration, 300);
+        assert_eq!(cfg.overlay_mode, "fullscreen");
+        assert!(!cfg.muted);
+    }
+
+    #[test]
+    fn overlay_mode_sanitizes_and_syncs_legacy_flag() {
+        let off = PomodoroFlowConfig {
+            overlay_mode: "off".into(),
+            fullscreen_overlay: true,
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(off.overlay_mode, "off");
+        assert!(!off.fullscreen_overlay);
+        assert!(!off.overlay_enabled());
+
+        let mini = PomodoroFlowConfig {
+            overlay_mode: "mini".into(),
+            fullscreen_overlay: false,
+            muted: true,
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(mini.overlay_mode, "mini");
+        assert!(mini.fullscreen_overlay);
+        assert!(mini.is_mini_overlay());
+        assert!(mini.muted);
+
+        let fallback = PomodoroFlowConfig {
+            overlay_mode: "invalid".into(),
+            fullscreen_overlay: false,
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(fallback.overlay_mode, "off");
+        assert!(!fallback.fullscreen_overlay);
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn mini_overlay_bounds_anchor_top_right_with_dpi_scaling() {
+        let bounds = compute_overlay_bounds_for_rect(0, 0, 3840, 2160, 2.0, true);
+        assert_eq!(bounds.logical_w, MINI_OVERLAY_WIDTH);
+        assert_eq!(bounds.logical_h, MINI_OVERLAY_HEIGHT);
+        assert_eq!(
+            bounds.logical_x,
+            1920.0 - MINI_OVERLAY_WIDTH - MINI_OVERLAY_MARGIN_RIGHT
+        );
+        assert_eq!(bounds.logical_y, MINI_OVERLAY_MARGIN_TOP);
+        assert_eq!(bounds.phys_w, (MINI_OVERLAY_WIDTH * 2.0) as u32);
+        assert_eq!(bounds.phys_h, (MINI_OVERLAY_HEIGHT * 2.0) as u32);
     }
 }
