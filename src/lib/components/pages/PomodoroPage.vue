@@ -168,11 +168,6 @@ function handleKeydown(event: KeyboardEvent) {
 onMounted(async () => {
   await pomodoroStore.init();
   await pomodoroStore.refresh();
-  const w = workMinutes.value * 60;
-  const b = breakMinutes.value * 60;
-  if (w !== timerState.value.work_duration || b !== timerState.value.break_duration) {
-    await pomodoroStore.setDuration(workMinutes.value, breakMinutes.value);
-  }
   window.addEventListener("keydown", handleKeydown);
 });
 
