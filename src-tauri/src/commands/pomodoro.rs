@@ -28,7 +28,7 @@ fn default_overlay_mode() -> String {
 pub struct PomodoroFlowConfig {
     #[serde(default = "default_true")]
     pub fullscreen_overlay: bool,
-    #[serde(default = "default_overlay_mode")]
+    #[serde(default)] // Absent mode must fall back to the legacy fullscreen flag.
     pub overlay_mode: String, // "fullscreen" | "mini" | "off"
     #[serde(default)]
     pub muted: bool,
@@ -905,22 +905,50 @@ pub fn pomodoro_hide_overlay(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+fn phase_duration(state: &PomodoroState, config: &PomodoroFlowConfig) -> u32 {
+    if !state.is_break {
+        state.work_duration
+    } else if state.is_long_break {
+        config.long_break_duration
+    } else {
+        state.break_duration
+    }
+}
+
+fn apply_durations(
+    state: &mut PomodoroState,
+    config: &PomodoroFlowConfig,
+    work_minutes: u32,
+    break_minutes: u32,
+    preserve_progress: bool,
+) {
+    let active = state.is_running
+        || state.pending_transition.is_some()
+        || state.remaining_seconds != phase_duration(state, config);
+    state.work_duration = work_minutes.clamp(1, 120) * 60;
+    state.break_duration = break_minutes.clamp(1, 60) * 60;
+    if state.is_running || state.pending_transition.is_some() || (preserve_progress && active) {
+        return;
+    }
+    state.remaining_seconds = phase_duration(state, config);
+}
+
 #[tauri::command]
 pub fn pomodoro_set_duration(
     app: AppHandle,
     work_minutes: u32,
     break_minutes: u32,
+    preserve_progress: Option<bool>,
 ) -> Result<PomodoroState, String> {
+    let config = current_config();
     let mut state = POMODORO.lock().map_err(|e| e.to_string())?;
-    state.work_duration = work_minutes.clamp(1, 120) * 60;
-    state.break_duration = break_minutes.clamp(1, 60) * 60;
-    if !state.is_running && state.pending_transition.is_none() {
-        state.remaining_seconds = if state.is_break {
-            state.break_duration
-        } else {
-            state.work_duration
-        };
-    }
+    apply_durations(
+        &mut state,
+        &config,
+        work_minutes,
+        break_minutes,
+        preserve_progress.unwrap_or(false),
+    );
     let state = state.clone();
     emit_state(&app, &state);
     Ok(state)
@@ -1046,6 +1074,59 @@ mod tests {
         .sanitized();
         assert_eq!(fallback.overlay_mode, "off");
         assert!(!fallback.fullscreen_overlay);
+    }
+
+    #[test]
+    fn legacy_overlay_mode_is_restored_before_defaults() {
+        for (raw, expected) in [
+            (r#"{"fullscreen_overlay":false}"#, "off"),
+            (r#"{"fullscreen_overlay":true}"#, "fullscreen"),
+            ("{}", "fullscreen"),
+            (
+                r#"{"fullscreen_overlay":false,"overlay_mode":"mini"}"#,
+                "mini",
+            ),
+            (r#"{"fullscreen_overlay":true,"overlay_mode":"off"}"#, "off"),
+        ] {
+            let config: PomodoroFlowConfig = serde_json::from_str(raw).unwrap();
+            let config = config.sanitized();
+            assert_eq!(config.overlay_mode, expected);
+            assert_eq!(config.fullscreen_overlay, expected != "off");
+        }
+    }
+
+    #[test]
+    fn restoring_durations_updates_idle_timer_but_preserves_live_progress() {
+        let cfg = PomodoroFlowConfig::default();
+        let mut idle = sample_state();
+        apply_durations(&mut idle, &cfg, 42, 8, true);
+        assert_eq!(idle.work_duration, 2520);
+        assert_eq!(idle.break_duration, 480);
+        assert_eq!(idle.remaining_seconds, 2520);
+
+        for running in [true, false] {
+            let mut live = sample_state();
+            live.is_running = running;
+            live.remaining_seconds = 1200;
+            apply_durations(&mut live, &cfg, 42, 8, true);
+            assert_eq!(live.remaining_seconds, 1200);
+            assert_eq!(live.work_duration, 2520);
+            assert_eq!(live.is_running, running);
+        }
+
+        let mut pending = sample_state();
+        pending.pending_transition = Some("work-end".into());
+        pending.remaining_seconds = 0;
+        apply_durations(&mut pending, &cfg, 42, 8, true);
+        assert_eq!(pending.remaining_seconds, 0);
+        assert_eq!(pending.pending_transition.as_deref(), Some("work-end"));
+
+        let mut long_break = sample_state();
+        long_break.is_break = true;
+        long_break.is_long_break = true;
+        long_break.remaining_seconds = cfg.long_break_duration;
+        apply_durations(&mut long_break, &cfg, 42, 8, true);
+        assert_eq!(long_break.remaining_seconds, cfg.long_break_duration);
     }
 
     #[cfg(desktop)]

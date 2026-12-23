@@ -42,7 +42,7 @@ export const defaultFlowConfig: PomodoroFlowConfig = {
 
 function normalizeFlowConfig(raw?: Partial<PomodoroFlowConfig> | null): PomodoroFlowConfig {
   const merged = { ...defaultFlowConfig, ...(raw ?? {}) };
-  let overlayMode: PomodoroOverlayMode = merged.overlay_mode;
+  let overlayMode = raw?.overlay_mode;
   if (overlayMode !== "fullscreen" && overlayMode !== "mini" && overlayMode !== "off") {
     overlayMode = merged.fullscreen_overlay ? "fullscreen" : "off";
   }
@@ -59,7 +59,7 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
   const flowConfig = ref<PomodoroFlowConfig>({ ...defaultFlowConfig });
   const workMinutes = ref(25);
   const breakMinutes = ref(5);
-  const initialized = ref(false);
+  let initialization: Promise<void> | undefined;
 
   let unlistenTick: UnlistenFn | undefined;
   let unlistenWorkEnd: UnlistenFn | undefined;
@@ -94,19 +94,25 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
   const isActiveSession = computed(
     () =>
       state.value.is_running ||
-      state.value.remaining_seconds < currentDuration.value ||
+      state.value.remaining_seconds !== currentDuration.value ||
       Boolean(state.value.pending_transition),
   );
+
+  function normalizeMinutes(value: unknown, fallback: number, max: number) {
+    return Math.min(max, Math.max(1, Math.trunc(Number(value)) || fallback));
+  }
 
   function loadSavedDurations() {
     try {
       const saved = localStorage.getItem(DURATIONS_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        workMinutes.value = Math.max(1, Number(parsed.work) || 25);
-        breakMinutes.value = Math.max(1, Number(parsed.break) || 5);
+        workMinutes.value = normalizeMinutes(parsed.work, 25, 120);
+        breakMinutes.value = normalizeMinutes(parsed.break, 5, 60);
+        return true;
       }
     } catch {}
+    return false;
   }
 
   function saveDurations() {
@@ -147,6 +153,7 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
   }
 
   async function updateFlowConfig(patch: Partial<PomodoroFlowConfig>) {
+    await init();
     const nextPatch: Partial<PomodoroFlowConfig> = { ...patch };
     if (nextPatch.overlay_mode !== undefined) {
       nextPatch.fullscreen_overlay = nextPatch.overlay_mode !== "off";
@@ -170,13 +177,18 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
     await updateFlowConfig({ overlay_mode: mode, fullscreen_overlay: mode !== "off" });
   }
 
-  async function refresh() {
+  async function readState() {
     try {
       const next = await invoke<PomodoroState | null>("pomodoro_get_state");
       if (next && typeof next === "object") {
         state.value = { ...defaultState, ...next };
       }
     } catch {}
+  }
+
+  async function refresh() {
+    await init();
+    await readState();
   }
 
   async function refreshConfig() {
@@ -189,10 +201,13 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
     } catch {}
   }
 
-  async function init() {
-    if (initialized.value) return;
-    initialized.value = true;
-    loadSavedDurations();
+  function init() {
+    // AppLayout, dashboard and timer controls must await the same restoration.
+    return (initialization ??= initialize());
+  }
+
+  async function initialize() {
+    const hasSavedDurations = loadSavedDurations();
     loadSavedFlowConfig();
 
     let isMainWindow = true;
@@ -202,13 +217,24 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
       isMainWindow = true;
     }
 
-    // Main window pushes persisted user config to Rust; secondary overlay reads live config from Rust
+    // Main window restores persisted preferences; secondary windows only read live state.
     if (isMainWindow) {
       await syncFlowConfigToBackend();
     } else {
       await refreshConfig();
     }
-    await refresh();
+    await readState();
+    if (isMainWindow && hasSavedDurations) {
+      if (
+        state.value.work_duration !== workMinutes.value * 60 ||
+        state.value.break_duration !== breakMinutes.value * 60
+      ) {
+        await writeDurationsToBackend(true);
+      }
+    } else {
+      workMinutes.value = state.value.work_duration / 60;
+      breakMinutes.value = state.value.break_duration / 60;
+    }
 
     try {
       unlistenTick = await listen<number>("pomodoro-tick", ({ payload }) => {
@@ -255,10 +281,11 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
     unlistenBreakEnd = undefined;
     unlistenStateChanged = undefined;
     unlistenConfigChanged = undefined;
-    initialized.value = false;
+    initialization = undefined;
   }
 
   async function start(options?: { playCue?: boolean }) {
+    await init();
     const shouldPlayFocusCue =
       !flowConfig.value.muted &&
       (options?.playCue ??
@@ -293,6 +320,7 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
   }
 
   async function pause() {
+    await init();
     stopAllAlertAudio("pomodoro-pause");
     try {
       const next = await invoke<PomodoroState | null>("pomodoro_pause");
@@ -301,6 +329,7 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
   }
 
   async function toggle() {
+    await init();
     if (state.value.is_running) {
       await pause();
     } else {
@@ -309,6 +338,7 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
   }
 
   async function reset() {
+    await init();
     stopAllAlertAudio("pomodoro-reset");
     try {
       const next = await invoke<PomodoroState | null>("pomodoro_reset");
@@ -317,6 +347,7 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
   }
 
   async function skip() {
+    await init();
     stopAllAlertAudio("pomodoro-skip");
     try {
       const next = await invoke<PomodoroState | null>("pomodoro_skip");
@@ -325,6 +356,7 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
   }
 
   async function snooze(minutes: number) {
+    await init();
     stopAllAlertAudio("pomodoro-snooze");
     try {
       const next = await invoke<PomodoroState | null>("pomodoro_snooze", { minutes });
@@ -333,6 +365,7 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
   }
 
   async function dismissTransition() {
+    await init();
     stopAllAlertAudio("pomodoro-dismiss");
     try {
       const next = await invoke<PomodoroState | null>("pomodoro_dismiss_transition");
@@ -353,6 +386,7 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
   }
 
   async function resetRounds() {
+    await init();
     try {
       const next = await invoke<PomodoroState | null>("pomodoro_reset_rounds");
       if (next && typeof next === "object") state.value = { ...defaultState, ...next };
@@ -360,13 +394,19 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
   }
 
   async function setDuration(work = workMinutes.value, brk = breakMinutes.value) {
-    workMinutes.value = Math.min(120, Math.max(1, Number(work) || 25));
-    breakMinutes.value = Math.min(60, Math.max(1, Number(brk) || 5));
+    await init();
+    workMinutes.value = normalizeMinutes(work, 25, 120);
+    breakMinutes.value = normalizeMinutes(brk, 5, 60);
     saveDurations();
+    await writeDurationsToBackend(false);
+  }
+
+  async function writeDurationsToBackend(preserveProgress: boolean) {
     try {
       const next = await invoke<PomodoroState | null>("pomodoro_set_duration", {
         workMinutes: workMinutes.value,
         breakMinutes: breakMinutes.value,
+        preserveProgress,
       });
       if (next && typeof next === "object") state.value = { ...defaultState, ...next };
     } catch {}

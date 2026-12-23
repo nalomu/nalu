@@ -1,6 +1,11 @@
 import { test, expect } from "@playwright/test";
 
 const tauriMock = `
+  let timerState = {
+    is_running: false, is_break: false,
+    remaining_seconds: 1500, work_duration: 1500,
+    break_duration: 300, completed_count: 0,
+  };
   window.__TAURI_INTERNALS__ = {
     invoke: async (cmd, args) => {
       if (cmd === "runtime_platform") return window.__NALU_RUNTIME_PLATFORM__ || "desktop";
@@ -8,19 +13,22 @@ const tauriMock = `
       if (cmd === "get_notes") return [{ id: "note-1", title: "移动笔记", content: "手机端编辑内容", tags: "mobile", note_type: "memo" }];
       if (cmd === "get_clipboard_history") return [];
       if (cmd === "get_alarms") return [];
-      if (cmd === "pomodoro_get_state") return {
-        is_running: false, is_break: false,
-        remaining_seconds: 1500, work_duration: 1500,
-        break_duration: 300, completed_count: 0,
-      };
+      if (cmd === "pomodoro_get_state") return { ...timerState };
+      if (cmd === "pomodoro_set_config") return args.config;
+      if (cmd === "pomodoro_start") {
+        timerState.is_running = true;
+        return { ...timerState };
+      }
       if (cmd === "get_schedules") return [];
-      if (cmd === "pomodoro_set_duration") return {
-        is_running: false, is_break: false,
-        remaining_seconds: (args?.workMinutes || 25) * 60,
-        work_duration: (args?.workMinutes || 25) * 60,
-        break_duration: (args?.breakMinutes || 5) * 60,
-        completed_count: 0,
-      };
+      if (cmd === "pomodoro_set_duration") {
+        timerState = {
+          ...timerState,
+          remaining_seconds: (args?.workMinutes || 25) * 60,
+          work_duration: (args?.workMinutes || 25) * 60,
+          break_duration: (args?.breakMinutes || 5) * 60,
+        };
+        return { ...timerState };
+      }
       return null;
     },
     transformCallback: (cb) => cb,
@@ -63,6 +71,25 @@ test.describe("Nalu App E2E", () => {
     // Timer display
     await expect(page.getByText("25:00")).toBeVisible();
     await expect(page.getByRole("heading", { name: "专注" })).toBeVisible();
+  });
+
+  test("restores custom timer on dashboard and starts with the same time in the topbar", async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem("nalu-pomodoro-durations", JSON.stringify({ work: 42, break: 8 }));
+      localStorage.setItem("nalu-pomodoro-flow-config", JSON.stringify({ fullscreen_overlay: false, muted: true }));
+    });
+    await page.goto("/");
+    const dashboard = page.getByRole("main");
+    const topbar = page.locator("header").filter({ has: page.getByTitle("番茄钟", { exact: true }) });
+    await expect(dashboard.getByText("42:00", { exact: true })).toBeVisible();
+    await topbar.getByRole("button", { name: "开始", exact: true }).click();
+    await expect(topbar.getByText("42:00", { exact: true })).toBeVisible();
+    await expect(dashboard.getByText("42:00", { exact: true })).toBeVisible();
+    await expect.poll(() => page.evaluate(() => JSON.parse(
+      localStorage.getItem("nalu-pomodoro-flow-config") || "{}"
+    ).overlay_mode)).toBe("off");
+    await navBtn(page, "番茄钟").click();
+    await expect(dashboard.getByText("42:00", { exact: true })).toBeVisible();
   });
 
   test("navigate to alarm page", async ({ page }) => {
