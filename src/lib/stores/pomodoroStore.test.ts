@@ -87,6 +87,15 @@ describe("pomodoro startup preferences", () => {
     expect(store.formattedTime).toBe("42:00");
   });
 
+  it("restores focus duration before enabling the daily schedule", async () => {
+    localStorage.setItem("nalu-pomodoro-durations", '{"work":42,"break":8}');
+    localStorage.setItem(POMODORO_FLOW_CONFIG_KEY, '{"daily_enabled":true}');
+    await usePomodoroStore().init();
+    const commands = vi.mocked(invoke).mock.calls.map(([cmd]) => cmd);
+    expect(commands.indexOf("pomodoro_set_duration")).toBeGreaterThanOrEqual(0);
+    expect(commands.indexOf("pomodoro_set_duration")).toBeLessThan(commands.indexOf("pomodoro_set_config"));
+  });
+
   it("waits for restoration when start is clicked before initialization completes", async () => {
     localStorage.setItem("nalu-pomodoro-durations", '{"work":40,"break":9}');
     const store = usePomodoroStore();

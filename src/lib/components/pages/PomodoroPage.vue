@@ -38,6 +38,34 @@ const {
   progressPercent,
 } = storeToRefs(pomodoroStore);
 
+const savedTimes = computed(() =>
+  flowConfig.value.daily_times.map((minutes) =>
+    [Math.floor(minutes / 60), minutes % 60].map((n) => String(n).padStart(2, "0")).join(":"),
+  ),
+);
+const timeDraft = ref<string[] | null>(null);
+const displayedTimes = computed(() => timeDraft.value ?? savedTimes.value);
+const validTimes = computed(() => {
+  const [a, b, c, d] = displayedTimes.value;
+  return Boolean(a && b && c && d && a < b && b <= c && c < d);
+});
+
+function editTime(index: number, event: Event) {
+  const times = [...displayedTimes.value];
+  times[index] = (event.target as HTMLInputElement).value;
+  timeDraft.value = times.every((time, i) => time === savedTimes.value[i]) ? null : times;
+}
+
+function saveTimes() {
+  if (!validTimes.value) return;
+  const [a, b, c, d] = displayedTimes.value.map((time) => {
+    const [hours, minutes] = time.split(":").map(Number);
+    return hours * 60 + minutes;
+  });
+  patchFlowConfig("daily_times", [a, b, c, d]);
+  timeDraft.value = null;
+}
+
 const durationPulse = ref(false);
 const presets = computed(() => [
   { work: 25, break: 5, tag: locale.value === "zh" ? "经典" : "Classic" },
@@ -158,7 +186,7 @@ async function openFullscreenWindow() {
 function handleKeydown(event: KeyboardEvent) {
   if (event.code !== "Space") return;
   const target = event.target as HTMLElement | null;
-  if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
+  if (target && (target.matches("input, textarea, button") || target.isContentEditable)) {
     return;
   }
   event.preventDefault();
@@ -580,6 +608,40 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+
+        <div class="surface-card space-y-3 rounded-2xl p-4">
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="text-xs font-semibold text-foreground">{{ t("pomodoro.daily") }}</h2>
+            <Switch
+              size="sm"
+              :model-value="flowConfig.daily_enabled"
+              :disabled="!!timeDraft && !flowConfig.daily_enabled"
+              :aria-label="t('pomodoro.daily')"
+              @update:model-value="(val) => patchFlowConfig('daily_enabled', val)"
+            />
+          </div>
+          <p class="text-[11px] text-muted-foreground">{{ t("pomodoro.dailyDesc") }}</p>
+          <div v-for="offset in [0, 2]" :key="offset" class="flex items-center gap-2">
+            <span class="text-xs text-muted-foreground">{{ t("pomodoro.period") }} {{ offset / 2 + 1 }}</span>
+            <template v-for="index in [offset, offset + 1]" :key="index">
+              <span v-if="index !== offset" class="text-muted-foreground">–</span>
+              <input
+                type="time"
+                class="h-8 min-w-0 flex-1 rounded-md border border-border bg-secondary/50 px-1 text-xs tabular-nums text-foreground"
+                :aria-label="t('pomodoro.period') + ' ' + (offset / 2 + 1) + ' ' + t(index === offset ? 'pomodoro.fromTime' : 'pomodoro.toTime')"
+                :value="displayedTimes[index]"
+                @input="editTime(index, $event)"
+              />
+            </template>
+          </div>
+          <p v-if="!validTimes" role="alert" class="text-xs text-destructive">{{ t("pomodoro.invalidTimes") }}</p>
+          <div v-if="timeDraft" class="flex justify-end gap-3 text-xs">
+            <button type="button" class="text-muted-foreground" @click="timeDraft = null">{{ t("common.cancel") }}</button>
+            <button type="button" class="rounded-md bg-primary px-3 py-1.5 text-primary-foreground disabled:opacity-50" :disabled="!validTimes" @click="saveTimes">
+              {{ t("common.save") }}
+            </button>
           </div>
         </div>
 

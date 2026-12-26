@@ -27,6 +27,8 @@ const defaultState: PomodoroState = {
 };
 
 export const defaultFlowConfig: PomodoroFlowConfig = {
+  daily_enabled: false,
+  daily_times: [540, 720, 840, 1080],
   fullscreen_overlay: true,
   overlay_mode: "fullscreen",
   muted: false,
@@ -48,6 +50,13 @@ function normalizeFlowConfig(raw?: Partial<PomodoroFlowConfig> | null): Pomodoro
   }
   return {
     ...merged,
+    daily_enabled: merged.daily_enabled === true,
+    daily_times:
+      Array.isArray(merged.daily_times) &&
+      merged.daily_times.length === 4 &&
+      merged.daily_times.every((minute) => Number.isInteger(minute) && minute >= 0 && minute < 1440)
+        ? merged.daily_times
+        : defaultFlowConfig.daily_times,
     overlay_mode: overlayMode,
     fullscreen_overlay: overlayMode !== "off",
     muted: Boolean(merged.muted),
@@ -218,11 +227,7 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
     }
 
     // Main window restores persisted preferences; secondary windows only read live state.
-    if (isMainWindow) {
-      await syncFlowConfigToBackend();
-    } else {
-      await refreshConfig();
-    }
+    if (!isMainWindow) await refreshConfig();
     await readState();
     if (isMainWindow && hasSavedDurations) {
       if (
@@ -234,6 +239,12 @@ export const usePomodoroStore = defineStore("pomodoro", () => {
     } else {
       workMinutes.value = state.value.work_duration / 60;
       breakMinutes.value = state.value.break_duration / 60;
+    }
+
+    // Applying the schedule can start a timer immediately. Restore durations first.
+    if (isMainWindow) {
+      await syncFlowConfigToBackend();
+      await readState();
     }
 
     try {

@@ -89,6 +89,8 @@ export interface Alarm {
 export type PomodoroOverlayMode = 'fullscreen' | 'mini' | 'off';
 
 export interface PomodoroFlowConfig {
+  daily_enabled: boolean;
+  daily_times: [number, number, number, number]; // Two local start/end pairs in minutes
   fullscreen_overlay: boolean;
   overlay_mode: PomodoroOverlayMode;
   muted: boolean;

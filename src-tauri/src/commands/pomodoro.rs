@@ -1,8 +1,14 @@
+use chrono::{Local, NaiveDate, Timelike};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 #[cfg(desktop)]
 use tauri::Manager;
 use tauri::{AppHandle, Emitter};
+
+// Local minutes since midnight, in start/end pairs.
+fn default_daily_times() -> [u16; 4] {
+    [540, 720, 840, 1080]
+}
 
 fn default_true() -> bool {
     true
@@ -26,6 +32,10 @@ fn default_overlay_mode() -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PomodoroFlowConfig {
+    #[serde(default)]
+    pub daily_enabled: bool,
+    #[serde(default = "default_daily_times")]
+    pub daily_times: [u16; 4],
     #[serde(default = "default_true")]
     pub fullscreen_overlay: bool,
     #[serde(default)] // Absent mode must fall back to the legacy fullscreen flag.
@@ -53,6 +63,8 @@ pub struct PomodoroFlowConfig {
 impl Default for PomodoroFlowConfig {
     fn default() -> Self {
         Self {
+            daily_enabled: false,
+            daily_times: default_daily_times(),
             fullscreen_overlay: true,
             overlay_mode: default_overlay_mode(),
             muted: false,
@@ -69,7 +81,21 @@ impl Default for PomodoroFlowConfig {
 }
 
 impl PomodoroFlowConfig {
+    fn daily_period(&self, minute: u16) -> Option<usize> {
+        if !self.daily_enabled {
+            return None;
+        }
+        self.daily_times
+            .chunks_exact(2)
+            .position(|pair| (pair[0]..pair[1]).contains(&minute))
+    }
+
     fn sanitized(mut self) -> Self {
+        let [a, b, c, d] = self.daily_times;
+        if !(a < b && b <= c && c < d && d < 1440) {
+            self.daily_enabled = false;
+            self.daily_times = default_daily_times();
+        }
         self.overlay_mode = match self.overlay_mode.as_str() {
             "fullscreen" | "mini" | "off" => self.overlay_mode,
             _ => {
@@ -98,6 +124,10 @@ impl PomodoroFlowConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PomodoroState {
+    #[serde(skip)]
+    period: Option<(NaiveDate, usize)>,
+    #[serde(skip)]
+    scheduled: bool,
     pub is_running: bool,
     pub is_break: bool,
     pub is_long_break: bool,
@@ -112,6 +142,8 @@ pub struct PomodoroState {
 
 static POMODORO: std::sync::LazyLock<Mutex<PomodoroState>> = std::sync::LazyLock::new(|| {
     Mutex::new(PomodoroState {
+        period: None,
+        scheduled: false,
         is_running: false,
         is_break: false,
         is_long_break: false,
@@ -488,6 +520,85 @@ pub fn hide_pomodoro_overlay_impl(app: &AppHandle) {
 #[cfg(not(desktop))]
 pub fn hide_pomodoro_overlay_impl(_app: &AppHandle) {}
 
+impl PomodoroState {
+    fn reset_session(&mut self) {
+        self.scheduled = false;
+        self.is_running = false;
+        self.is_break = false;
+        self.is_long_break = false;
+        self.remaining_seconds = self.work_duration;
+        self.pending_transition = None;
+        self.auto_start_countdown = None;
+        self.waiting_seconds = 0;
+    }
+
+    // Remember the period even after a manual reset, so we only start once.
+    fn enter_period(&mut self, period: Option<(NaiveDate, usize)>) -> bool {
+        if self.period == period {
+            return false;
+        }
+        self.period = period;
+        let stop = self.scheduled;
+        if stop {
+            self.reset_session();
+        }
+        if period.is_some()
+            && !self.is_running
+            && !self.is_break
+            && self.pending_transition.is_none()
+            && self.remaining_seconds == self.work_duration
+        {
+            self.scheduled = true;
+            self.is_running = true;
+            return true;
+        }
+        stop
+    }
+}
+
+fn check_daily_schedule(app: &AppHandle) {
+    let state = {
+        let mut state = POMODORO.lock().unwrap();
+        let now = Local::now();
+        let period = current_config()
+            .daily_period((now.num_seconds_from_midnight() / 60) as u16)
+            .map(|index| (now.date_naive(), index));
+        if !state.enter_period(period) {
+            return;
+        }
+        state.clone()
+    };
+    cancel_background_task();
+    if !is_overlay_currently_mini(app) {
+        hide_pomodoro_overlay_impl(app);
+    }
+    emit_state(app, &state);
+    if state.is_running {
+        spawn_timer_loop(app.clone());
+        let _ = app.emit_to("main", "pomodoro-play-focus-cue", ());
+    }
+}
+
+fn update_daily_schedule(app: &AppHandle, enabled: bool) {
+    static TASK: Mutex<Option<tauri::async_runtime::JoinHandle<()>>> = Mutex::new(None);
+    let mut task = TASK.lock().unwrap();
+    if !enabled {
+        if let Some(handle) = task.take() {
+            handle.abort();
+        }
+    } else if task.is_none() {
+        let app = app.clone();
+        *task = Some(tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                check_daily_schedule(&app);
+            }
+        }));
+    }
+    drop(task);
+    check_daily_schedule(app);
+}
+
 fn spawn_timer_loop(app: AppHandle) {
     let handle = tauri::async_runtime::spawn(async move {
         loop {
@@ -716,6 +827,7 @@ pub fn pomodoro_set_config(
     if let Ok(state) = POMODORO.lock() {
         update_tray_countdown(&app, &state);
     }
+    update_daily_schedule(&app, clean.daily_enabled);
     Ok(clean)
 }
 
@@ -781,13 +893,7 @@ pub fn pomodoro_reset(app: AppHandle) -> Result<PomodoroState, String> {
     cancel_background_task();
     let state = {
         let mut guard = POMODORO.lock().map_err(|e| e.to_string())?;
-        guard.is_running = false;
-        guard.is_break = false;
-        guard.is_long_break = false;
-        guard.remaining_seconds = guard.work_duration;
-        guard.pending_transition = None;
-        guard.auto_start_countdown = None;
-        guard.waiting_seconds = 0;
+        guard.reset_session();
         guard.clone()
     };
     if !is_overlay_currently_mini(&app) {
@@ -969,6 +1075,8 @@ mod tests {
 
     fn sample_state() -> PomodoroState {
         PomodoroState {
+            period: None,
+            scheduled: false,
             is_running: false,
             is_break: false,
             is_long_break: false,
@@ -980,6 +1088,51 @@ mod tests {
             auto_start_countdown: None,
             waiting_seconds: 0,
         }
+    }
+
+    #[test]
+    fn daily_windows_are_opt_in_and_end_exclusive() {
+        let mut config: PomodoroFlowConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(config.daily_period(540), None);
+        config.daily_enabled = true;
+        for (minute, expected) in [
+            (539, None),
+            (540, Some(0)),
+            (719, Some(0)),
+            (720, None),
+            (840, Some(1)),
+            (1080, None),
+        ] {
+            assert_eq!(config.daily_period(minute), expected);
+        }
+        config.daily_times = [60, 120, 180, 240];
+        assert_eq!(config.daily_period(190), Some(1));
+        config.daily_times = [60, 190, 180, 240];
+        assert!(!config.sanitized().daily_enabled);
+    }
+
+    #[test]
+    fn daily_schedule_respects_manual_control_and_wake_from_sleep() {
+        let day = Local::now().date_naive();
+        let morning = Some((day, 0));
+        let afternoon = Some((day, 1));
+        let mut s = sample_state();
+        assert!(s.enter_period(morning));
+        assert!(s.is_running);
+        s.is_running = false;
+        assert!(!s.enter_period(morning));
+        s.reset_session();
+        assert!(!s.enter_period(morning));
+        assert!(s.enter_period(afternoon));
+        s.remaining_seconds = 5;
+        assert!(s.enter_period(Some((day.succ_opt().unwrap(), 1))));
+        assert_eq!(s.remaining_seconds, s.work_duration);
+        assert!(s.enter_period(None));
+        assert!(!s.is_running);
+        s.is_running = true;
+        assert!(!s.enter_period(morning));
+        assert!(!s.enter_period(None));
+        assert!(s.is_running);
     }
 
     #[test]
