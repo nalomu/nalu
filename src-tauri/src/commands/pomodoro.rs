@@ -86,7 +86,9 @@ impl PomodoroFlowConfig {
             return None;
         }
         self.daily_times
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .position(|pair| (pair[0]..pair[1]).contains(&minute))
     }
 
