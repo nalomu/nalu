@@ -793,12 +793,13 @@ fn toggle_popup_impl(app: &tauri::AppHandle) {
 /// Show and activate the existing main window (tray or repeated launch).
 #[cfg(desktop)]
 fn show_main_window(app: &tauri::AppHandle) {
+    tracing::info!("[show_main_window] requested");
     if let Some(main) = app.get_webview_window("main") {
         #[cfg(target_os = "windows")]
         {
             use windows_sys::Win32::UI::WindowsAndMessaging::{
-                IsIconic, IsWindowVisible, SC_RESTORE, SW_RESTORE, SW_SHOW, SendMessageW,
-                SetForegroundWindow, ShowWindow, WM_SYSCOMMAND,
+                GetForegroundWindow, IsIconic, IsWindowVisible, SC_RESTORE, SW_RESTORE, SW_SHOW,
+                SendMessageW, SetForegroundWindow, ShowWindow, WM_SYSCOMMAND,
             };
 
             // The single-instance callback is invoked from the plugin's IPC
@@ -815,6 +816,12 @@ fn show_main_window(app: &tauri::AppHandle) {
                     // this closure runs on its owning UI thread.
                     Ok(hwnd) => unsafe {
                         let hwnd = hwnd.0;
+                        tracing::info!(
+                            ?hwnd,
+                            visible = IsWindowVisible(hwnd) != 0,
+                            minimized = IsIconic(hwnd) != 0,
+                            "[show_main_window] before restore"
+                        );
                         if IsIconic(hwnd) != 0 {
                             // The system command also updates Tao's internal
                             // minimized flag, as with native taskbar restoration.
@@ -826,8 +833,11 @@ fn show_main_window(app: &tauri::AppHandle) {
                         if IsWindowVisible(hwnd) == 0 {
                             ShowWindow(hwnd, SW_SHOW);
                         }
-                        SetForegroundWindow(hwnd);
+                        let activated = SetForegroundWindow(hwnd) != 0;
                         tracing::info!(
+                            ?hwnd,
+                            activated,
+                            foreground = GetForegroundWindow() == hwnd,
                             visible = IsWindowVisible(hwnd) != 0,
                             minimized = IsIconic(hwnd) != 0,
                             "[show_main_window] Windows restore requested"
@@ -936,12 +946,27 @@ fn show_and_navigate(app: &tauri::AppHandle, route: &str) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Initialize tracing subscriber
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    let tracing = tracing_subscriber::fmt().with_env_filter(
+        tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+    );
+    #[cfg(target_os = "windows")]
+    let tracing = tracing.with_ansi(false).with_writer({
+        // GUI builds have no console. Capture each process separately during smoke tests.
+        let file = std::env::var_os("NALU_SMOKE_LOG_DIR").and_then(|dir| {
+            std::fs::File::create_new(
+                std::path::PathBuf::from(dir).join(format!("{}.log", std::process::id())),
+            )
+            .ok()
+        });
+        move || -> Box<dyn std::io::Write> {
+            match file.as_ref().and_then(|f| f.try_clone().ok()) {
+                Some(f) => Box::new(f),
+                None => Box::new(std::io::stdout()),
+            }
+        }
+    });
+    tracing.init();
 
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default();
@@ -952,7 +977,11 @@ pub fn run() {
     #[cfg(target_os = "windows")]
     {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            show_main_window(app);
+            tracing::info!("[single_instance] WM_COPYDATA callback");
+            // Return from the IPC window procedure before restoring the main
+            // window. run_on_main_thread may execute inline on this thread.
+            let app = app.clone();
+            tauri::async_runtime::spawn_blocking(move || show_main_window(&app));
         }));
     }
 

@@ -80,6 +80,9 @@ function Assert-Reopen($primary, [IntPtr]$hwnd) {
     }
 }
 
+$oldLogDir = $env:NALU_SMOKE_LOG_DIR
+$logDir = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()))
+$env:NALU_SMOKE_LOG_DIR = $logDir.FullName
 try {
     # Concurrent cold launch must leave exactly one process.
     $first = Start-Nalu
@@ -126,6 +129,13 @@ try {
             $p.Kill()
             $p.WaitForExit()
         }
+        $log = Join-Path $logDir.FullName "$($p.Id).log"
+        if (Test-Path $log) {
+            Select-String -Path $log -Pattern 'single_instance|show_main_window|MainWindow.*close intercepted' |
+                ForEach-Object { Write-Host "PID=$($p.Id) $($_.Line)" }
+        }
         $p.Dispose()
     }
+    $env:NALU_SMOKE_LOG_DIR = $oldLogDir
+    Remove-Item $logDir.FullName -Recurse -Force
 }
