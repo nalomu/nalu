@@ -12,11 +12,33 @@ if (Get-Process -Name $name -ErrorAction SilentlyContinue) {
 
 Add-Type @'
 using System;
+using System.Text;
 using System.Runtime.InteropServices;
 public static class NaluSmokeWindow {
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
-    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int command);
+    private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int maxCount);
+
+    // Process.MainWindowHandle can return the single-instance plugin's
+    // transparent IPC window: it is WS_VISIBLE despite being a tool window.
+    // Explicitly resolve Nalu's user-facing window by title and owning PID.
+    public static IntPtr FindMainWindow(int processId) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((hwnd, _) => {
+            uint pid;
+            GetWindowThreadProcessId(hwnd, out pid);
+            if (pid != (uint)processId || !IsWindowVisible(hwnd)) return true;
+            var title = new StringBuilder(256);
+            GetWindowText(hwnd, title, title.Capacity);
+            if (title.ToString() != "Nalu") return true;
+            found = hwnd;
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 }
 '@
@@ -47,7 +69,7 @@ function Assert-Reopen($primary, [IntPtr]$hwnd) {
         -not $primary.HasExited -and
         [NaluSmokeWindow]::IsWindowVisible($hwnd) -and
         -not [NaluSmokeWindow]::IsIconic($hwnd)
-    } 'The original Nalu window was not restored.'
+    } "The original Nalu window was not restored (PID=$($primary.Id), HWND=$hwnd)."
     if (@(Get-Process -Name $name).Count -ne 1) {
         throw 'Expected exactly one Nalu process after reopening.'
     }
@@ -67,14 +89,19 @@ try {
     if ($exited.ExitCode -ne 0) { throw 'The duplicate launch exited with an error.' }
     Wait-Until {
         $primary.Refresh()
-        -not $primary.HasExited -and $primary.MainWindowHandle -ne [IntPtr]::Zero
+        -not $primary.HasExited -and [NaluSmokeWindow]::FindMainWindow($primary.Id) -ne [IntPtr]::Zero
     } 'The original instance did not create a main window.'
-    $hwnd = $primary.MainWindowHandle
+    $hwnd = [NaluSmokeWindow]::FindMainWindow($primary.Id)
+    if ($hwnd -eq [IntPtr]::Zero) { throw "Could not identify Nalu main window." }
+    Write-Host "Resolved user-facing Nalu window: PID=$($primary.Id), HWND=$hwnd"
     Assert-Reopen $primary $hwnd
     Write-Host 'PASS: concurrent launch and normal reopen'
 
-    # SW_MINIMIZE: the duplicate must restore the original window.
-    [void][NaluSmokeWindow]::ShowWindowAsync($hwnd, 6)
+    # WM_SYSCOMMAND / SC_MINIMIZE follows the native minimize-button path,
+    # including Tao's window-state tracking.
+    if (-not [NaluSmokeWindow]::PostMessage($hwnd, 0x0112, [IntPtr]0xF020, [IntPtr]::Zero)) {
+        throw 'Could not request minimization.'
+    }
     Wait-Until { [NaluSmokeWindow]::IsIconic($hwnd) } 'Could not minimize the test window.'
     Assert-Reopen $primary $hwnd
     Write-Host 'PASS: minimized window restored'
