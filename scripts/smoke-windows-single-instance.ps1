@@ -65,11 +65,16 @@ function Assert-Reopen($primary, [IntPtr]$hwnd) {
     if (-not $secondary.WaitForExit(30000) -or $secondary.ExitCode -ne 0) {
         throw 'The second Nalu process did not exit successfully.'
     }
-    Wait-Until {
-        -not $primary.HasExited -and
-        [NaluSmokeWindow]::IsWindowVisible($hwnd) -and
-        -not [NaluSmokeWindow]::IsIconic($hwnd)
-    } "The original Nalu window was not restored (PID=$($primary.Id), HWND=$hwnd)."
+    try {
+        Wait-Until {
+            -not $primary.HasExited -and
+            [NaluSmokeWindow]::IsWindowVisible($hwnd) -and
+            -not [NaluSmokeWindow]::IsIconic($hwnd)
+        } "The original Nalu window was not restored (PID=$($primary.Id), HWND=$hwnd)."
+    } catch {
+        Write-Host "Primary exited=$($primary.HasExited), visible=$([NaluSmokeWindow]::IsWindowVisible($hwnd)), minimized=$([NaluSmokeWindow]::IsIconic($hwnd))"
+        throw
+    }
     if (@(Get-Process -Name $name).Count -ne 1) {
         throw 'Expected exactly one Nalu process after reopening.'
     }

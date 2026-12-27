@@ -3030,7 +3030,7 @@ dependencies = [
 
 [[package]]
 name = "nalu"
-version = "0.4.14"
+version = "0.4.15"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -3065,6 +3065,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

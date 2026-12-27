@@ -794,10 +794,63 @@ fn toggle_popup_impl(app: &tauri::AppHandle) {
 #[cfg(desktop)]
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(main) = app.get_webview_window("main") {
-        let _ = main.show();
-        let _ = main.unminimize();
-        let _ = main.set_focus();
-        tracing::info!("[show_main_window] main window shown and focused");
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                IsIconic, IsWindowVisible, SC_RESTORE, SW_RESTORE, SW_SHOW, SendMessageW,
+                SetForegroundWindow, ShowWindow, WM_SYSCOMMAND,
+            };
+
+            // The single-instance callback is invoked from the plugin's IPC
+            // window procedure. Restore the actual main HWND on its UI thread,
+            // rather than relying only on Tauri's window-state updates.
+            let window = main.clone();
+            if let Err(error) = main.run_on_main_thread(move || {
+                if let Err(error) = window.show() {
+                    tracing::warn!(%error, "[show_main_window] Tauri show failed");
+                }
+
+                match window.hwnd() {
+                    // SAFETY: the handle is owned by the live Tauri window;
+                    // this closure runs on its owning UI thread.
+                    Ok(hwnd) => unsafe {
+                        let hwnd = hwnd.0;
+                        if IsIconic(hwnd) != 0 {
+                            // The system command also updates Tao's internal
+                            // minimized flag, as with native taskbar restoration.
+                            SendMessageW(hwnd, WM_SYSCOMMAND, SC_RESTORE as usize, 0);
+                            if IsIconic(hwnd) != 0 {
+                                ShowWindow(hwnd, SW_RESTORE);
+                            }
+                        }
+                        if IsWindowVisible(hwnd) == 0 {
+                            ShowWindow(hwnd, SW_SHOW);
+                        }
+                        SetForegroundWindow(hwnd);
+                        tracing::info!(
+                            visible = IsWindowVisible(hwnd) != 0,
+                            minimized = IsIconic(hwnd) != 0,
+                            "[show_main_window] Windows restore requested"
+                        );
+                    },
+                    Err(error) => {
+                        tracing::warn!(%error, "[show_main_window] native HWND unavailable");
+                        let _ = window.unminimize();
+                        let _ = window.set_focus();
+                    }
+                }
+            }) {
+                tracing::error!(%error, "[show_main_window] could not schedule restore");
+            }
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = main.show();
+            let _ = main.unminimize();
+            let _ = main.set_focus();
+            tracing::info!("[show_main_window] main window shown and focused");
+        }
     } else {
         tracing::error!("[show_main_window] main window not found!");
     }
