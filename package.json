@@ -1,6 +1,6 @@
 {
   "name": "nalu",
-  "version": "0.4.12",
+  "version": "0.4.13",
   "description": "Nalu - Local-first personal assistant base",
   "engines": {
     "node": ">=22.22.0"
@@ -30,7 +30,7 @@
     "@milkdown/plugin-listener": "^7.21.2",
     "@milkdown/preset-commonmark": "^7.21.2",
     "@tailwindcss/vite": "^4.3.0",
-    "@tauri-apps/api": "^2",
+    "@tauri-apps/api": "~2.12.5",
     "@tauri-apps/plugin-autostart": "^2.5.1",
     "@tauri-apps/plugin-clipboard-manager": "^2.3.2",
     "@tauri-apps/plugin-dialog": "^2.7.1",
@@ -54,7 +54,7 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.60.0",
-    "@tauri-apps/cli": "^2",
+    "@tauri-apps/cli": "~2.12.6",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/vue": "^8.1.0",
     "@types/node": "^25.9.2",

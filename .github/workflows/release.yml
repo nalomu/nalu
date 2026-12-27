@@ -182,7 +182,10 @@ jobs:
       - name: Smoke-test Windows single instance
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/smoke-windows-single-instance.ps1 -ExePath "target/${{ matrix.target }}/release/nalu.exe"
+        run: |
+          $metadata = cargo metadata --locked --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml | ConvertFrom-Json
+          $exe = Join-Path $metadata.target_directory "${{ matrix.target }}/release/nalu.exe"
+          ./scripts/smoke-windows-single-instance.ps1 -ExePath $exe
 
       - name: Verify macOS code signature
         if: runner.os == 'macOS'

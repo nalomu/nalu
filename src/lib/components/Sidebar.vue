@@ -42,7 +42,7 @@ onMounted(async () => {
   try {
     appVersion.value = await getVersion();
   } catch {
-    appVersion.value = "0.4.12";
+    appVersion.value = "0.4.13";
   }
 });
 
