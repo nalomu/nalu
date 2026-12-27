@@ -1054,6 +1054,7 @@ pub fn run() {
             commands::tasks::delete_recurring_tasks,
             commands::tasks::ensure_recurring_task_instances,
             commands::notes::get_notes,
+            commands::notes::get_note_overview,
             commands::notes::add_note,
             commands::notes::update_note,
             commands::notes::delete_note,

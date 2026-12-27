@@ -1,7 +1,6 @@
 import { createRouter, createWebHashHistory } from "vue-router";
-import { invoke } from "@tauri-apps/api/core";
 import AppLayout from "$lib/components/AppLayout.vue";
-import { MOBILE_ROUTES, type RuntimePlatform } from "$lib/composables/useMobile";
+import { loadRuntimePlatform, useMobile } from "$lib/composables/useMobile";
 
 const routes = [
   {
@@ -42,37 +41,7 @@ const router = createRouter({
   routes,
 });
 
-function normalizePlatform(value: unknown): RuntimePlatform | null {
-  return value === "android" || value === "ios" || value === "desktop" ? value : null;
-}
-
-async function getRuntimePlatform(): Promise<RuntimePlatform> {
-  try {
-    const platform = normalizePlatform(await invoke("runtime_platform"));
-    if (platform) return platform;
-  } catch {
-    if (typeof window !== "undefined") {
-      const mocked = normalizePlatform(window.__NALU_RUNTIME_PLATFORM__);
-      if (mocked) return mocked;
-    }
-  }
-  return "desktop";
-}
-
-async function getRuntimeOs(): Promise<string> {
-  try {
-    const os = await invoke<string>("runtime_os");
-    if (typeof os === "string" && os) return os;
-  } catch {
-    if (typeof window !== "undefined") {
-      if (window.__NALU_RUNTIME_OS__) return window.__NALU_RUNTIME_OS__;
-      if (/Win/i.test(window.navigator.platform || "") || /Windows/i.test(window.navigator.userAgent || "")) {
-        return "windows";
-      }
-    }
-  }
-  return "macos";
-}
+const { isRouteEnabled } = useMobile();
 
 // Route guard: redirect disabled features on mobile or Windows (clipboard disabled on Windows).
 router.beforeEach(async (to) => {
@@ -82,20 +51,9 @@ router.beforeEach(async (to) => {
     to.name === "pomodoro-overlay"
   ) return;
 
-  const platform = await getRuntimePlatform();
-  const name = to.name as string;
-  if (platform === "android" || platform === "ios") {
-    if (name && !MOBILE_ROUTES.includes(name)) {
-      return { name: "dashboard" };
-    }
-    return;
-  }
-
-  if (name === "clipboard") {
-    const os = await getRuntimeOs();
-    if (os === "windows") {
-      return { name: "dashboard" };
-    }
+  await loadRuntimePlatform();
+  if (typeof to.name === "string" && !isRouteEnabled(to.name)) {
+    return { name: "dashboard" };
   }
 });
 

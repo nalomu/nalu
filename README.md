@@ -4,6 +4,17 @@ Nalu 是一个本地优先的个人助手应用，用来把日常工作里的任
 
 > 下方截图均通过 mock 数据生成，只包含示例任务、示例日程和示例笔记；未读取本地数据库、剪贴板、账号、路径或任何真实隐私内容。
 
+## macOS 安装与首次打开
+
+从 [GitHub Releases](https://github.com/nalomu/nalu/releases/latest) 下载对应芯片的 DMG（Apple 芯片选 aarch64，Intel 选 x64），将 Nalu 拖入「应用程序」。
+
+从 v0.4.16 起，macOS 客户端和服务端使用固定的 Apple Development 证书签名，未经过 Developer ID 公证。首次打开可能需要手动放行。由旧版临时签名升级时，系统也可能重新询问辅助功能、完全磁盘访问等权限。只授予你实际使用的功能所需的权限。
+
+1. 如果 macOS 无法验证开发者，请先确认下载来源，并将 `shasum -a 256 文件路径` 的结果与该版本的 `SHA256SUMS.txt` 对照。
+2. 在终端运行 `codesign --verify --deep --strict --verbose=2 /Applications/Nalu.app` 验证签名。运行 `codesign -dv --verbose=4 /Applications/Nalu.app` 可查看签名团队，TeamIdentifier 应为 `74DSM7P3L2`。
+3. 确认来源和签名后，尝试打开一次，再前往「系统设置 → 隐私与安全性」，在安全性区域点击「仍要打开」并确认。
+4. 如果提示「已损坏」、校验失败或系统报告恶意软件，请停止打开，删除安装包并从官方发布页重新下载。不要关闭系统安全保护或自行重签名。详见 [Apple 的安全打开指南](https://support.apple.com/zh-cn/102445)。
+
 ## 应用截图
 
 ### 仪表盘
@@ -50,7 +61,7 @@ Nalu 默认面向本地运行场景设计。个人任务、笔记、提醒和工
 
 ## 环境要求
 
-- Node.js 20+
+- Node.js 22.22.0+
 - pnpm
 - Rust 工具链及 Tauri 平台依赖
 

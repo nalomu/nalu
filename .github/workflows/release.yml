@@ -1,21 +1,18 @@
 name: Release
-
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Version tag (e.g. v0.4.12); must match package.json on master'
+        description: 'Version tag matching package.json on master (e.g. v0.4.16)'
         required: true
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
-env:
-  ACTIONS_NODE20_DEPRECATION_WARNING: false
+concurrency:
+  group: nalu-release
+  cancel-in-progress: false
 
 jobs:
   plan:
@@ -26,33 +23,16 @@ jobs:
       build_server: ${{ steps.targets.outputs.build_server }}
     steps:
       - uses: actions/checkout@v4
-
-      # Manual releases create the version tag in this same run. A push by
-      # GITHUB_TOKEN does not recursively start tag-push workflows.
-      - name: Resolve release tag
+      - name: Validate version before building
         id: tag
-        shell: bash
         env:
-          MANUAL_TAG: ${{ inputs.release_tag }}
+          TAG: ${{ inputs.release_tag }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            [[ "$GITHUB_REF" == refs/heads/master ]] || { echo 'Manual release requires master'; exit 1; }
-            tag="$MANUAL_TAG"
-            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid release tag'; exit 1; }
-            version="$(python -c 'import json; print(json.load(open("package.json"))["version"])')"
-            [[ "$tag" == "v$version" ]] || { echo 'Tag must match package.json version'; exit 1; }
-            existing="$(git ls-remote origin "refs/tags/$tag")"
-            if [[ -n "$existing" ]]; then
-              git fetch --no-tags origin "refs/tags/$tag"
-              [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$GITHUB_SHA" ]] || { echo 'Tag already points to another commit'; exit 1; }
-            else
-              git tag "$tag" "$GITHUB_SHA"
-              git push origin "refs/tags/$tag"
-            fi
-          else
-            tag="$GITHUB_REF_NAME"
-          fi
-          echo "release_tag=$tag" >> "$GITHUB_OUTPUT"
+          [[ "$GITHUB_REF" == refs/heads/master ]]
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$TAG" == "v$(node -p "require('./package.json').version")" ]]
+          [[ "$TAG" == "v$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="nalu") | .version')" ]]
+          echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
 
       # A release commit containing [windows-only] publishes only Windows
       # desktop installers. All other version tags keep the full release.
@@ -86,7 +66,7 @@ jobs:
           node-version: 22.22.0
           cache: pnpm
 
-      - run: pnpm install
+      - run: pnpm install --frozen-lockfile
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -94,109 +74,50 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: .
 
-      - name: Prepare macOS code signing certificate
+      - run: pnpm tauri build --no-bundle --target ${{ matrix.target }}
+
+      - name: Import pinned Apple identity
         if: runner.os == 'macOS'
-        id: macos-signing
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-        run: |
-          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
-            echo "Importing persistent macOS signing certificate..."
-            KEYCHAIN_PATH="$RUNNER_TEMP/nalu-signing.keychain-db"
-            KEYCHAIN_PASSWORD="$(openssl rand -hex 16)"
-            CERT_P12="$RUNNER_TEMP/nalu-cert.p12"
-            CERT_PEM="$RUNNER_TEMP/nalu-cert.pem"
-            CERT_CER="$RUNNER_TEMP/nalu-cert.cer"
+        run: bash scripts/import-macos-signing.sh
 
-            echo "$APPLE_CERTIFICATE" | base64 --decode > "$CERT_P12"
-
-            security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-            security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-            security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
-            security default-keychain -s "$KEYCHAIN_PATH"
-
-            security import "$CERT_P12" \
-              -P "$APPLE_CERTIFICATE_PASSWORD" \
-              -A -t cert -f pkcs12 \
-              -k "$KEYCHAIN_PATH"
-
-            security set-key-partition-list \
-              -S apple-tool:,apple:,codesign: \
-              -s -k "$KEYCHAIN_PASSWORD" \
-              "$KEYCHAIN_PATH"
-
-            # If the imported certificate is self-signed (subject == issuer),
-            # trust it in the CI runner's System keychain so codesign succeeds
-            # without CSSMERR_TP_NOT_TRUSTED. Apple-issued Developer ID certs
-            # are already trusted via Apple's root CA.
-            openssl pkcs12 -in "$CERT_P12" -passin "pass:$APPLE_CERTIFICATE_PASSWORD" -clcerts -nokeys -out "$CERT_PEM" 2>/dev/null || true
-            if [ -s "$CERT_PEM" ]; then
-              SUBJECT="$(openssl x509 -in "$CERT_PEM" -noout -subject | sed 's/^subject=//')"
-              ISSUER="$(openssl x509 -in "$CERT_PEM" -noout -issuer | sed 's/^issuer=//')"
-              if [ "$SUBJECT" = "$ISSUER" ]; then
-                echo "Detected self-signed certificate; trusting root in CI runner keychain..."
-                openssl x509 -in "$CERT_PEM" -outform der -out "$CERT_CER"
-                sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$CERT_CER"
-              fi
-            fi
-
-            security find-identity -v -p codesigning "$KEYCHAIN_PATH"
-            echo "SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY" >> "$GITHUB_ENV"
-            rm -f "$CERT_P12" "$CERT_PEM" "$CERT_CER"
-          else
-            echo "APPLE_CERTIFICATE secret not configured; falling back to ad-hoc signing (-)."
-            echo "SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
-          fi
-
-      - name: Configure Apple notarization when credentials are available
-        if: runner.os == 'macOS'
-        env:
-          NOTARIZATION_APPLE_ID: ${{ secrets.APPLE_ID }}
-          NOTARIZATION_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          NOTARIZATION_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          if [ -n "$NOTARIZATION_APPLE_ID" ] && [ -n "$NOTARIZATION_APPLE_PASSWORD" ] && [ -n "$NOTARIZATION_APPLE_TEAM_ID" ]; then
-            {
-              echo "APPLE_ID=$NOTARIZATION_APPLE_ID"
-              echo "APPLE_PASSWORD=$NOTARIZATION_APPLE_PASSWORD"
-              echo "APPLE_TEAM_ID=$NOTARIZATION_APPLE_TEAM_ID"
-            } >> "$GITHUB_ENV"
-          fi
-
-      - name: Build and release
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APPLE_SIGNING_IDENTITY: ${{ env.SIGNING_IDENTITY }}
-        with:
-          tagName: ${{ needs.plan.outputs.release_tag }}
-          releaseName: Nalu ${{ needs.plan.outputs.release_tag }}
-          releaseDraft: true
-          args: --target ${{ matrix.target }}
+      - run: pnpm tauri bundle --target ${{ matrix.target }}
 
       - name: Smoke-test Windows single instance
         if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          $metadata = cargo metadata --locked --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml | ConvertFrom-Json
-          $exe = Join-Path $metadata.target_directory "${{ matrix.target }}/release/nalu.exe"
-          ./scripts/smoke-windows-single-instance.ps1 -ExePath $exe
+        run: ./scripts/smoke-windows-single-instance.ps1 -ExePath target/${{ matrix.target }}/release/nalu.exe
 
-      - name: Verify macOS code signature
+      - name: Verify macOS app signature
         if: runner.os == 'macOS'
         run: |
-          APP_PATH="src-tauri/target/${{ matrix.target }}/release/bundle/macos/Nalu.app"
-          if [ -d "$APP_PATH" ]; then
-            echo "=== codesign -dv ==="
-            codesign -dv --verbose=2 "$APP_PATH"
-            echo "=== codesign -dr - ==="
-            codesign -dr - "$APP_PATH"
+          bundle="target/${{ matrix.target }}/release/bundle/macos"
+          bash scripts/verify-macos-signing.sh "$bundle/Nalu.app"
+          arch="${{ matrix.target }}"
+          arch="${arch%%-*}"
+          COPYFILE_DISABLE=1 tar -czf "$bundle/Nalu_${arch/x86_64/x64}.app.tar.gz" -C "$bundle" Nalu.app
+
+      - name: Remove temporary signing keychain
+        if: always() && runner.os == 'macOS'
+        run: |
+          if [[ -f "$RUNNER_TEMP/nalu.keychain-db" ]]; then
+            security delete-keychain "$RUNNER_TEMP/nalu.keychain-db"
           fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.target }}
+          if-no-files-found: error
+          path: |
+            target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+            target/${{ matrix.target }}/release/bundle/macos/*.app.tar.gz
+            target/${{ matrix.target }}/release/bundle/msi/*.msi
+            target/${{ matrix.target }}/release/bundle/nsis/*.exe
 
   build-server:
     needs: plan
@@ -235,7 +156,7 @@ jobs:
             src-server
 
       - name: Build server
-        run: cargo build -p nalu-server --release --target ${{ matrix.target }}
+        run: cargo build --locked -p nalu-server --release --target ${{ matrix.target }}
 
       - name: Prepare platform-specific server asset
         shell: bash
@@ -243,13 +164,62 @@ jobs:
           mkdir -p dist
           cp "target/${{ matrix.target }}/release/nalu-server${{ runner.os == 'Windows' && '.exe' || '' }}" "dist/nalu-server-${{ matrix.name }}${{ runner.os == 'Windows' && '.exe' || '' }}"
 
-      - name: Ad-hoc sign macOS server
+      - name: Import pinned Apple identity
         if: runner.os == 'macOS'
-        run: codesign --force --sign - "dist/nalu-server-${{ matrix.name }}"
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: bash scripts/import-macos-signing.sh
 
-      - name: Upload server binary to release
-        uses: softprops/action-gh-release@v2
+      - name: Sign and verify macOS server
+        if: runner.os == 'macOS'
+        run: |
+          codesign --force --options runtime --sign "$APPLE_SIGNING_IDENTITY" "dist/nalu-server-${{ matrix.name }}"
+          bash scripts/verify-macos-signing.sh "dist/nalu-server-${{ matrix.name }}"
+
+      - name: Remove temporary signing keychain
+        if: always() && runner.os == 'macOS'
+        run: |
+          if [[ -f "$RUNNER_TEMP/nalu.keychain-db" ]]; then
+            security delete-keychain "$RUNNER_TEMP/nalu.keychain-db"
+          fi
+
+      - uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ needs.plan.outputs.release_tag }}
-          draft: true
-          files: dist/*
+          name: server-${{ matrix.name }}
+          if-no-files-found: error
+          path: dist/*
+
+  draft:
+    needs: [plan, build, build-server]
+    if: always() && needs.build.result == 'success' && (needs.build-server.result == 'success' || needs.plan.outputs.build_server == 'false')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+      - name: Create a draft only after every target passes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.release_tag }}
+        run: |
+          mkdir dist
+          find packages -type f -exec cp -t dist {} +
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          if git ls-remote --exit-code origin "refs/tags/$TAG"; then
+            git fetch --no-tags origin "refs/tags/$TAG"
+            [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$GITHUB_SHA" ]]
+          else
+            git tag "$TAG" "$GITHUB_SHA"
+            git push origin "refs/tags/$TAG"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" == true ]]
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" --verify-tag --draft --title "Nalu $TAG" --generate-notes dist/*
+          fi

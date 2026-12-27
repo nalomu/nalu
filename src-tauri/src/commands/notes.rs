@@ -3,6 +3,45 @@ use crate::sync::changelog;
 use nalu_shared::models::Note;
 use nalu_shared::sync_protocol::{OP_DELETE, OP_INSERT, OP_UPDATE};
 
+#[derive(serde::Serialize)]
+pub struct NotePreview {
+    id: String,
+    title: String,
+    content: String,
+    tags: String,
+}
+
+#[derive(serde::Serialize)]
+pub struct NoteOverview {
+    total: i64,
+    recent: Vec<NotePreview>,
+}
+
+fn note_overview(conn: &rusqlite::Connection) -> rusqlite::Result<NoteOverview> {
+    let total = conn.query_row("SELECT COUNT(*) FROM notes", [], |row| row.get(0))?;
+    let mut stmt = conn.prepare(
+        "SELECT id, title, substr(content, 1, 256), tags FROM notes
+         ORDER BY updated_at DESC, id DESC LIMIT 4",
+    )?;
+    let recent = stmt
+        .query_map([], |row| {
+            Ok(NotePreview {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                content: row.get(2)?,
+                tags: row.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(NoteOverview { total, recent })
+}
+
+#[tauri::command]
+pub fn get_note_overview() -> Result<NoteOverview, String> {
+    let db = get_connection()?;
+    note_overview(db.as_ref().unwrap()).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn get_notes(note_type: Option<String>) -> Result<Vec<Note>, String> {
     let db = get_connection()?;
@@ -164,4 +203,26 @@ pub fn delete_note(id: String) -> Result<(), String> {
 
     changelog::record_change(conn, "notes", &id, OP_DELETE, "{}")?;
     Ok(())
+}
+
+#[test]
+fn overview_counts_all_notes_and_bounds_unicode_previews() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE notes(id TEXT, title TEXT, content TEXT, tags TEXT, updated_at INTEGER);",
+    )
+    .unwrap();
+    assert_eq!(note_overview(&db).unwrap().total, 0);
+    for i in 0..6 {
+        db.execute(
+            "INSERT INTO notes VALUES (?1, 'title', ?2, '', ?1)",
+            rusqlite::params![i, "好".repeat(500)],
+        )
+        .unwrap();
+    }
+    let result = note_overview(&db).unwrap();
+    assert_eq!(result.total, 6);
+    assert_eq!(result.recent.len(), 4);
+    assert_eq!(result.recent[0].id, "5");
+    assert_eq!(result.recent[0].content.chars().count(), 256);
 }

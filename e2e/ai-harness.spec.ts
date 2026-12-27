@@ -5,7 +5,9 @@ const tauriMock = `
     invoke: async (cmd, args) => {
       if (cmd === "runtime_platform") return window.__NALU_RUNTIME_PLATFORM__ || "desktop";
       if (cmd === "get_tasks") return [];
-      if (cmd === "get_notes") return [{ id: "note-1", title: "移动笔记", content: "手机端编辑内容", tags: "mobile", note_type: "memo" }];
+      const notes = [{ id: "note-1", title: "移动笔记", content: "手机端编辑内容", tags: "mobile", note_type: "memo" }];
+      if (cmd === "get_notes") return notes;
+      if (cmd === "get_note_overview") return { total: notes.length, recent: notes };
       if (cmd === "get_clipboard_history") return [];
       if (cmd === "get_alarms") return [];
       if (cmd === "pomodoro_get_state") return {

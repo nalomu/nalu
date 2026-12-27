@@ -31,7 +31,7 @@ export const MOBILE_ROUTES = [
 const windowWidth = ref(typeof window !== "undefined" ? window.innerWidth : 1200);
 const runtimePlatform = ref<RuntimePlatform>(detectFallbackPlatform());
 const runtimeOs = ref<RuntimeOs>(detectFallbackOs());
-let platformLoaded = false;
+let platformReady: Promise<void> | undefined;
 
 declare global {
   interface Window {
@@ -75,9 +75,11 @@ function detectFallbackOs(): RuntimeOs {
   return "macos";
 }
 
-async function loadRuntimePlatform() {
-  if (platformLoaded) return;
-  platformLoaded = true;
+export function loadRuntimePlatform() {
+  return platformReady ??= detectRuntime();
+}
+
+async function detectRuntime() {
   try {
     const platform = normalizePlatform(await invoke("runtime_platform"));
     if (platform) runtimePlatform.value = platform;

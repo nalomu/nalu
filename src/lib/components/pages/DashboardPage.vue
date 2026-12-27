@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { storeToRefs } from "pinia";
 import { useRouter } from "vue-router";
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
   CheckSquare,
@@ -31,7 +32,7 @@ import {
   Check,
   RotateCcw,
 } from "lucide-vue-next";
-import type { Task, Note, ClipboardEntry, Alarm, GroupData } from "$lib/types";
+import type { Task, Note, ClipboardEntry, Alarm } from "$lib/types";
 import { useClipboardStore } from "$lib/stores/clipboardStore";
 import { useSettingsStore } from "$lib/stores/settingsStore";
 import { usePomodoroStore } from "$lib/stores/pomodoroStore";
@@ -67,7 +68,8 @@ const quickTaskTitle = ref("");
 const addingQuickTask = ref(false);
 const editingDisplayName = ref(false);
 const displayNameDraft = ref(displayName.value);
-const notes = ref<Note[]>([]);
+type NotePreview = Pick<Note, "id" | "title" | "content" | "tags">;
+const overview = ref<{ total: number; recent: NotePreview[] }>({ total: 0, recent: [] });
 const entries = ref<ClipboardEntry[]>([]);
 const alarms = ref<Alarm[]>([]);
 const pendingTasks = computed(() => tasks.value.filter((task) => !task.done));
@@ -374,29 +376,46 @@ function formatScheduleTime(value: string) {
   return `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")} ${time}`;
 }
 
-function todayDateKey() {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+let refreshing = false;
+let pendingRefresh = false;
+let refreshFailed = false;
+let disposed = false;
+let stopClipboard: UnlistenFn | undefined;
+
+async function loadClipboard() {
+  entries.value = isClipboardSupported.value
+    ? await invoke<ClipboardEntry[]>("get_clipboard_history", { limit: 5 })
+    : [];
 }
 
 async function loadData() {
-  try {
-    tasks.value = await invoke("get_tasks");
-  } catch {}
-  try {
-    notes.value = await invoke("get_notes");
-  } catch {}
-  if (isClipboardSupported.value) {
-    try {
-      entries.value = await invoke("get_clipboard_history", { limit: 5 });
-    } catch {}
-  } else {
-    entries.value = [];
+  if (disposed || document.hidden) return;
+  if (refreshing) {
+    pendingRefresh = true;
+    return;
   }
+  refreshing = true;
   try {
-    alarms.value = await invoke("get_alarms");
-  } catch {}
-  await pomodoroStore.refresh();
+    const results = await Promise.allSettled([
+      invoke<Task[]>("get_tasks").then(value => tasks.value = value),
+      invoke<typeof overview.value>("get_note_overview").then(value => overview.value = value),
+      loadClipboard(),
+      invoke<Alarm[]>("get_alarms").then(value => alarms.value = value),
+      pomodoroStore.refresh(),
+    ]);
+    const failures = results.filter(result => result.status === "rejected");
+    if (failures.length && !refreshFailed && !disposed) {
+      console.error("[Dashboard] refresh failed", failures);
+      toastStore.error(t("common.error"));
+    }
+    refreshFailed = failures.length > 0;
+  } finally {
+    refreshing = false;
+    if (pendingRefresh) {
+      pendingRefresh = false;
+      void loadData();
+    }
+  }
 }
 
 async function addQuickTask() {
@@ -404,15 +423,7 @@ async function addQuickTask() {
   if (!title || addingQuickTask.value) return;
   addingQuickTask.value = true;
   try {
-    const today = todayDateKey();
-    const groups = await invoke<GroupData[]>("get_board", { includeFutureRecurring: false }).catch(() => []);
-    const todayGroup = groups.find((g) => g.project === today) ?? groups[0];
-    const targetColumnId = todayGroup?.columns[0]?.column.id;
-    if (targetColumnId) {
-      await invoke("add_task_to_column", { title, columnId: targetColumnId });
-    } else {
-      await invoke("add_task", { title, project: today });
-    }
+    await invoke("add_task", { title });
     quickTaskTitle.value = "";
     toastStore.success(t("commandPalette.quickAddTaskSuccess"));
     await loadData();
@@ -509,7 +520,7 @@ async function copyClipboardEntry(entry: ClipboardEntry) {
   }
 }
 
-function openNote(note: Note) {
+function openNote(note: NotePreview) {
   void router.push({ path: "/notes", query: { id: note.id } });
 }
 
@@ -536,12 +547,26 @@ function previewDashboardSound() {
   playAlertChime(soundSettings.value.alarm, soundSettings.value.volume);
 }
 
-onMounted(async () => {
-  await loadData();
-  interval = setInterval(loadData, 5000);
+onMounted(() => {
+  void loadData();
+  interval = setInterval(loadData, 60_000);
+  window.addEventListener("focus", loadData);
+  document.addEventListener("visibilitychange", loadData);
+  if (isClipboardSupported.value) {
+    void listen("clipboard-history-changed", () => {
+      if (!document.hidden) void loadClipboard().catch(error => console.error("[Dashboard] clipboard", error));
+    }).then(stop => {
+      if (disposed) stop();
+      else stopClipboard = stop;
+    }).catch(error => console.error("[Dashboard] clipboard listener", error));
+  }
 });
-onBeforeUnmount(() => clearInterval(interval));
 onBeforeUnmount(() => {
+  disposed = true;
+  clearInterval(interval);
+  stopClipboard?.();
+  window.removeEventListener("focus", loadData);
+  document.removeEventListener("visibilitychange", loadData);
   if (countTimer) clearInterval(countTimer);
   onWidgetPointerCancel();
 });
@@ -987,7 +1012,7 @@ watch(
               @click="router.push('/notes')"
             >
               <div class="text-[11px] font-medium text-muted-foreground">{{ t("nav.notes") }}</div>
-              <div class="mt-1.5 font-mono text-2xl font-bold tabular-nums text-foreground">{{ notes.length }}</div>
+              <div class="mt-1.5 font-mono text-2xl font-bold tabular-nums text-foreground">{{ overview.total }}</div>
               <div class="mt-0.5 text-[10px] text-muted-foreground">{{ t("nav.notes") }}</div>
             </button>
 
@@ -1114,13 +1139,13 @@ watch(
             </button>
           </div>
 
-          <div v-if="notes.length === 0" class="py-5 text-center text-xs text-muted-foreground">
+          <div v-if="overview.total === 0" class="py-5 text-center text-xs text-muted-foreground">
             {{ t("notes.empty") }}
           </div>
 
           <div v-else class="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <div
-              v-for="note in notes.slice(0, 4)"
+              v-for="note in overview.recent"
               :key="note.id"
               role="button"
               tabindex="0"

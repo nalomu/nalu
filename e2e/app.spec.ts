@@ -6,11 +6,15 @@ const tauriMock = `
     remaining_seconds: 1500, work_duration: 1500,
     break_duration: 300, completed_count: 0,
   };
+  window.naluCalls = [];
   window.__TAURI_INTERNALS__ = {
     invoke: async (cmd, args) => {
+      window.naluCalls.push({ cmd, args });
       if (cmd === "runtime_platform") return window.__NALU_RUNTIME_PLATFORM__ || "desktop";
       if (cmd === "get_tasks") return [];
-      if (cmd === "get_notes") return [{ id: "note-1", title: "移动笔记", content: "手机端编辑内容", tags: "mobile", note_type: "memo" }];
+      const notes = [{ id: "note-1", title: "移动笔记", content: "手机端编辑内容", tags: "mobile", note_type: "memo" }];
+      if (cmd === "get_notes") return notes;
+      if (cmd === "get_note_overview") return { total: notes.length, recent: notes };
       if (cmd === "get_clipboard_history") return [];
       if (cmd === "get_alarms") return [];
       if (cmd === "pomodoro_get_state") return { ...timerState };
@@ -59,6 +63,22 @@ test.describe("Nalu App E2E", () => {
     await expect(navBtn(page, "番茄钟")).toBeVisible();
     await expect(navBtn(page, "闹钟")).toBeVisible();
     await expect(navBtn(page, "设置")).toBeVisible();
+  });
+
+  test("dashboard uses note previews and delegates today's group to Rust", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.getByText("移动笔记", { exact: true })).toBeVisible();
+    const input = page.getByPlaceholder(/快速添加今日待办/);
+    await input.fill("今日任务");
+    await input.press("Enter");
+    await expect(input).toHaveValue("");
+    await navBtn(page, "番茄钟").click();
+    await expect(page).toHaveURL(/pomodoro/);
+    const calls: { cmd: string; args: unknown }[] = await page.evaluate(() => (window as any).naluCalls);
+    expect(calls.filter(c => c.cmd === "add_task")).toEqual([{ cmd: "add_task", args: { title: "今日任务" } }]);
+    expect(calls.filter(c => c.cmd === "runtime_platform")).toHaveLength(1);
+    expect(calls.filter(c => c.cmd === "runtime_os")).toHaveLength(1);
+    expect(calls.some(c => c.cmd === "get_notes" || c.cmd === "add_task_to_column")).toBe(false);
   });
 
   test("navigate to pomodoro page", async ({ page }) => {

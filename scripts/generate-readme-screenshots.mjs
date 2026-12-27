@@ -137,6 +137,7 @@ const tauriMock = `
       if (cmd === "get_board") return board;
       if (cmd === "get_tasks") return tasks;
       if (cmd === "get_notes") return notes;
+      if (cmd === "get_note_overview") return { total: notes.length, recent: notes.slice(0, 4) };
       if (cmd === "get_schedules") return schedules;
       if (cmd === "get_calendar_tasks") return calendarTasks;
       if (cmd === "get_clipboard_history") return [

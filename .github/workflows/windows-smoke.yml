@@ -1,7 +1,5 @@
 name: Windows release smoke
 on:
-  push:
-    branches: [fix/win-restore]
   workflow_dispatch:
 permissions:
   contents: read

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { version as packageVersion } from "../../../package.json";
 import { computed, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { storeToRefs } from "pinia";
@@ -42,7 +43,7 @@ onMounted(async () => {
   try {
     appVersion.value = await getVersion();
   } catch {
-    appVersion.value = "0.4.15";
+    appVersion.value = packageVersion;
   }
 });
 

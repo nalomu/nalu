@@ -10,7 +10,7 @@ import AiDrawer from "./AiDrawer.vue";
 import MobileTabBar from "./MobileTabBar.vue";
 import CommandPalette from "./CommandPalette.vue";
 import { useMobile } from "$lib/composables/useMobile";
-import type { CommandItem, GroupData } from "$lib/types";
+import type { CommandItem } from "$lib/types";
 import { useI18n } from "$lib/i18n";
 import { initGlobalNotifications } from "$lib/utils/notifications";
 import { unlockAlertAudio } from "$lib/utils/alertSound";
@@ -49,25 +49,9 @@ const navCommandDefs: Array<{ id: string; path: string; keywords: string[] }> = 
   { id: "settings", path: "/settings", keywords: ["settings", "preferences", "shezhi", "配置"] },
 ];
 
-function todayDateKey() {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
-
 async function quickAddTask(title: string) {
-  const today = todayDateKey();
   try {
-    const groups = await invoke<GroupData[]>("get_board", { includeFutureRecurring: false });
-    const todayGroup = groups.find((g) => g.project === today) ?? groups[0];
-    const targetColumnId = todayGroup?.columns[0]?.column.id;
-    if (targetColumnId) {
-      await invoke("add_task_to_column", { title, columnId: targetColumnId });
-    } else {
-      await invoke("add_task", { title, project: today });
-    }
+    await invoke("add_task", { title });
     await emitTauriEvent("ai-data-changed").catch(() => {});
     toastStore.success(t("commandPalette.quickAddTaskSuccess"));
   } catch {

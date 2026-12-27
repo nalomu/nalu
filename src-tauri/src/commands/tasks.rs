@@ -2016,6 +2016,20 @@ mod tests {
     }
 
     #[test]
+    fn quick_add_creates_today_instead_of_using_an_unrelated_group() {
+        let (_guard, path) = setup_test_db();
+        let other = add_task("other".into(), Some("unrelated".into())).unwrap();
+        let task = add_task("today".into(), None).unwrap();
+        assert_eq!(task.project, today_project());
+        assert_ne!(task.column_id, other.column_id);
+        assert_eq!(
+            task.column_id,
+            add_task("next".into(), None).unwrap().column_id
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn create_column_by_drag_moves_task_into_new_column_in_another_group() {
         let (_guard, path) = setup_test_db();
         let task = add_task("default task".to_string(), Some("default".to_string())).unwrap();

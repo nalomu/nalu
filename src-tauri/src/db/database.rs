@@ -31,6 +31,8 @@ pub fn init(path: &std::path::Path) -> Result<(), String> {
             updated_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
 
+        CREATE INDEX IF NOT EXISTS idx_notes_recent ON notes(updated_at DESC, id DESC);
+
         CREATE TABLE IF NOT EXISTS clipboard_history (
             id TEXT PRIMARY KEY,
             content TEXT NOT NULL,

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Nalu",
-  "version": "0.4.15",
+  "version": "../package.json",
   "identifier": "com.nalomu.nalu",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -54,7 +54,7 @@
       "icons/icon.ico"
     ],
     "macOS": {
-      "signingIdentity": "-"
+      "signingIdentity": "7560B9C12E093F9E347B3646AF1DD919225A23C1"
     }
   }
 }
