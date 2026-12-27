@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Version tag (e.g. v0.4.12); must match package.json on master'
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -15,10 +21,38 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     outputs:
+      release_tag: ${{ steps.tag.outputs.release_tag }}
       desktop_matrix: ${{ steps.targets.outputs.desktop_matrix }}
       build_server: ${{ steps.targets.outputs.build_server }}
     steps:
       - uses: actions/checkout@v4
+
+      # Manual releases create the version tag in this same run. A push by
+      # GITHUB_TOKEN does not recursively start tag-push workflows.
+      - name: Resolve release tag
+        id: tag
+        shell: bash
+        env:
+          MANUAL_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$GITHUB_REF" == refs/heads/master ]] || { echo 'Manual release requires master'; exit 1; }
+            tag="$MANUAL_TAG"
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid release tag'; exit 1; }
+            version="$(python -c 'import json; print(json.load(open("package.json"))["version"])')"
+            [[ "$tag" == "v$version" ]] || { echo 'Tag must match package.json version'; exit 1; }
+            existing="$(git ls-remote origin "refs/tags/$tag")"
+            if [[ -n "$existing" ]]; then
+              git fetch --no-tags origin "refs/tags/$tag"
+              [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$GITHUB_SHA" ]] || { echo 'Tag already points to another commit'; exit 1; }
+            else
+              git tag "$tag" "$GITHUB_SHA"
+              git push origin "refs/tags/$tag"
+            fi
+          else
+            tag="$GITHUB_REF_NAME"
+          fi
+          echo "release_tag=$tag" >> "$GITHUB_OUTPUT"
 
       # A release commit containing [windows-only] publishes only Windows
       # desktop installers. All other version tags keep the full release.
@@ -140,8 +174,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APPLE_SIGNING_IDENTITY: ${{ env.SIGNING_IDENTITY }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: Nalu ${{ github.ref_name }}
+          tagName: ${{ needs.plan.outputs.release_tag }}
+          releaseName: Nalu ${{ needs.plan.outputs.release_tag }}
           releaseDraft: true
           args: --target ${{ matrix.target }}
 
@@ -213,5 +247,6 @@ jobs:
       - name: Upload server binary to release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.plan.outputs.release_tag }}
           draft: true
           files: dist/*
