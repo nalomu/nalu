@@ -1,6 +1,6 @@
 [package]
 name = "nalu"
-version = "0.4.11"
+version = "0.4.12"
 description = "Nalu - Local-first personal assistant base"
 authors = ["Nalomu"]
 edition = "2024"
@@ -61,6 +61,10 @@ base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 arboard = "3"
 blake3 = "1"
+
+# Prevent multiple desktop processes on Windows.
+[target.'cfg(target_os = "windows")'.dependencies]
+tauri-plugin-single-instance = "2.5.5"
 
 # macOS CGEvent for keyboard simulation (paste via Cmd+V)
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -1,0 +1,99 @@
+# Run on a clean Windows test machine with a packaged Nalu executable.
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$ExePath
+)
+$ErrorActionPreference = 'Stop'
+$exe = (Resolve-Path $ExePath).Path
+$name = [IO.Path]::GetFileNameWithoutExtension($exe)
+if (Get-Process -Name $name -ErrorAction SilentlyContinue) {
+    throw 'Close existing Nalu instances before running this test.'
+}
+
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class NaluSmokeWindow {
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int command);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+}
+'@
+
+$started = [System.Collections.Generic.List[System.Diagnostics.Process]]::new()
+
+function Start-Nalu {
+    $p = Start-Process -FilePath $exe -PassThru
+    $started.Add($p)
+    return $p
+}
+
+function Wait-Until([scriptblock]$Condition, [string]$Failure, [int]$Timeout = 60) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($Timeout)
+    do {
+        if (& $Condition) { return }
+        Start-Sleep -Milliseconds 200
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw $Failure
+}
+
+function Assert-Reopen($primary, [IntPtr]$hwnd) {
+    $secondary = Start-Nalu
+    if (-not $secondary.WaitForExit(30000) -or $secondary.ExitCode -ne 0) {
+        throw 'The second Nalu process did not exit successfully.'
+    }
+    Wait-Until {
+        -not $primary.HasExited -and
+        [NaluSmokeWindow]::IsWindowVisible($hwnd) -and
+        -not [NaluSmokeWindow]::IsIconic($hwnd)
+    } 'The original Nalu window was not restored.'
+    if (@(Get-Process -Name $name).Count -ne 1) {
+        throw 'Expected exactly one Nalu process after reopening.'
+    }
+}
+
+try {
+    # Concurrent cold launch must leave exactly one process.
+    $first = Start-Nalu
+    $second = Start-Nalu
+    Wait-Until {
+        $first.Refresh()
+        $second.Refresh()
+        $first.HasExited -xor $second.HasExited
+    } 'Concurrent launches did not converge to a single instance.'
+    $primary = if ($first.HasExited) { $second } else { $first }
+    $exited = if ($first.HasExited) { $first } else { $second }
+    if ($exited.ExitCode -ne 0) { throw 'The duplicate launch exited with an error.' }
+    Wait-Until {
+        $primary.Refresh()
+        -not $primary.HasExited -and $primary.MainWindowHandle -ne [IntPtr]::Zero
+    } 'The original instance did not create a main window.'
+    $hwnd = $primary.MainWindowHandle
+    Assert-Reopen $primary $hwnd
+    Write-Host 'PASS: concurrent launch and normal reopen'
+
+    # SW_MINIMIZE: the duplicate must restore the original window.
+    [void][NaluSmokeWindow]::ShowWindowAsync($hwnd, 6)
+    Wait-Until { [NaluSmokeWindow]::IsIconic($hwnd) } 'Could not minimize the test window.'
+    Assert-Reopen $primary $hwnd
+    Write-Host 'PASS: minimized window restored'
+
+    # WM_CLOSE exercises Nalu's normal close-to-tray handler.
+    if (-not [NaluSmokeWindow]::PostMessage($hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) {
+        throw 'Could not request the window to close.'
+    }
+    Wait-Until {
+        -not $primary.HasExited -and -not [NaluSmokeWindow]::IsWindowVisible($hwnd)
+    } 'Closing the window did not hide it to the tray.'
+    Assert-Reopen $primary $hwnd
+    Write-Host 'PASS: hidden tray window restored'
+} finally {
+    foreach ($p in $started) {
+        if (-not $p.HasExited) {
+            $p.Kill()
+            $p.WaitForExit()
+        }
+        $p.Dispose()
+    }
+}

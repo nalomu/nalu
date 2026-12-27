@@ -12,17 +12,33 @@ env:
   ACTIONS_NODE20_DEPRECATION_WARNING: false
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      desktop_matrix: ${{ steps.targets.outputs.desktop_matrix }}
+      build_server: ${{ steps.targets.outputs.build_server }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # A release commit containing [windows-only] publishes only Windows
+      # desktop installers. All other version tags keep the full release.
+      - name: Select release targets
+        id: targets
+        shell: bash
+        run: |
+          if git log -1 --format=%B | grep -Fq '[windows-only]'; then
+            echo 'desktop_matrix={"include":[{"platform":"windows-latest","target":"x86_64-pc-windows-msvc"}]}' >> "$GITHUB_OUTPUT"
+            echo 'build_server=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'desktop_matrix={"include":[{"platform":"macos-latest","target":"aarch64-apple-darwin"},{"platform":"macos-latest","target":"x86_64-apple-darwin"},{"platform":"windows-latest","target":"x86_64-pc-windows-msvc"}]}' >> "$GITHUB_OUTPUT"
+            echo 'build_server=true' >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: plan
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - platform: macos-latest
-            target: aarch64-apple-darwin
-          - platform: macos-latest
-            target: x86_64-apple-darwin
-          - platform: windows-latest
-            target: x86_64-pc-windows-msvc
+      matrix: ${{ fromJSON(needs.plan.outputs.desktop_matrix) }}
 
     runs-on: ${{ matrix.platform }}
 
@@ -129,6 +145,11 @@ jobs:
           releaseDraft: true
           args: --target ${{ matrix.target }}
 
+      - name: Smoke-test Windows single instance
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/smoke-windows-single-instance.ps1 -ExePath "target/${{ matrix.target }}/release/nalu.exe"
+
       - name: Verify macOS code signature
         if: runner.os == 'macOS'
         run: |
@@ -141,6 +162,8 @@ jobs:
           fi
 
   build-server:
+    needs: plan
+    if: needs.plan.outputs.build_server == 'true'
     strategy:
       fail-fast: false
       matrix:

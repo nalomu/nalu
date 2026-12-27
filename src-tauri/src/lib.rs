@@ -790,13 +790,13 @@ fn toggle_popup_impl(app: &tauri::AppHandle) {
     }
 }
 
-/// Show and activate the main window (called from tray icon).
+/// Show and activate the existing main window (tray or repeated launch).
 #[cfg(desktop)]
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.show();
-        let _ = main.set_focus();
         let _ = main.unminimize();
+        let _ = main.set_focus();
         tracing::info!("[show_main_window] main window shown and focused");
     } else {
         tracing::error!("[show_main_window] main window not found!");
@@ -891,7 +891,19 @@ pub fn run() {
         .init();
 
     #[allow(unused_mut)]
-    let mut builder = tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+
+    // Register the Windows single-instance guard before other plugins or setup.
+    // A repeated launch must wake the existing window, not initialize a second
+    // database connection, tray icon or alarm checker.
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            show_main_window(app);
+        }));
+    }
+
+    builder = builder
         // Core plugins
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
