@@ -790,6 +790,47 @@ fn toggle_popup_impl(app: &tauri::AppHandle) {
     }
 }
 
+// Windows can deliver WM_COPYDATA while WebView2 is still initializing:
+// a visible HWND is not proof that Tauri has registered the main webview.
+#[cfg(any(target_os = "windows", test))]
+#[derive(Default)]
+enum ReopenState {
+    #[default]
+    Starting,
+    Pending,
+    Ready,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl ReopenState {
+    fn request(&mut self) -> bool {
+        if matches!(self, Self::Ready) {
+            return true;
+        }
+        *self = Self::Pending;
+        false
+    }
+
+    fn ready(&mut self) -> bool {
+        matches!(std::mem::replace(self, Self::Ready), Self::Pending)
+    }
+}
+
+#[cfg(target_os = "windows")]
+static REOPEN: std::sync::Mutex<ReopenState> = std::sync::Mutex::new(ReopenState::Starting);
+
+#[test]
+fn reopen_coalesces_early_launches_and_handles_each_later_launch() {
+    let mut state = ReopenState::default();
+    assert!(!state.request());
+    assert!(!state.request());
+    assert!(state.ready());
+    assert!(!state.ready());
+    assert!(state.request());
+    assert!(state.request());
+    assert!(!ReopenState::default().ready());
+}
+
 /// Show and activate the existing main window (tray or repeated launch).
 #[cfg(desktop)]
 fn show_main_window(app: &tauri::AppHandle) {
@@ -978,6 +1019,10 @@ pub fn run() {
     {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
             tracing::info!("[single_instance] WM_COPYDATA callback");
+            if !REOPEN.lock().unwrap().request() {
+                tracing::info!("[single_instance] queued until main webview is ready");
+                return;
+            }
             // Return from the IPC window procedure before restoring the main
             // window. run_on_main_thread may execute inline on this thread.
             let app = app.clone();
@@ -1201,6 +1246,17 @@ pub fn run() {
                     }
                     _ => {}
                 });
+            }
+
+            // Consume once, after close-to-tray handling is installed. The
+            // mutex is released before any reentrant window calls.
+            #[cfg(target_os = "windows")]
+            {
+                let pending = REOPEN.lock().unwrap().ready();
+                tracing::info!(pending, "[single_instance] main webview ready");
+                if pending {
+                    show_main_window(app.handle());
+                }
             }
 
             // --- Tray icon: click to show main window ---

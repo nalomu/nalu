@@ -114,6 +114,20 @@ try {
     Assert-Reopen $primary $hwnd
     Write-Host 'PASS: minimized window restored'
 
+    # An early reopen may have been queued while WebView2 was starting.
+    # Also exercise the steady-state path without relying on a fixed sleep.
+    $primaryLog = Join-Path $logDir.FullName "$($primary.Id).log"
+    Wait-Until {
+        (Test-Path $primaryLog) -and
+        (Select-String -Quiet -Path $primaryLog -SimpleMatch '[single_instance] main webview ready')
+    } 'The main webview never reported readiness.'
+    if (-not [NaluSmokeWindow]::PostMessage($hwnd, 0x0112, [IntPtr]0xF020, [IntPtr]::Zero)) {
+        throw 'Could not minimize the ready window.'
+    }
+    Wait-Until { [NaluSmokeWindow]::IsIconic($hwnd) } 'Ready window did not minimize.'
+    Assert-Reopen $primary $hwnd
+    Write-Host 'PASS: minimized window restored after WebView2 initialization'
+
     # WM_CLOSE exercises Nalu's normal close-to-tray handler.
     if (-not [NaluSmokeWindow]::PostMessage($hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) {
         throw 'Could not request the window to close.'
